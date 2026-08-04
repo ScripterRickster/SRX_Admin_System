@@ -91,7 +91,7 @@ module.RankBinds = {
 		--[0] = 0;
 	};
 	
-	DefaultAdminRank = 5; -- what rank you want everybody who isn't already ranked to be at
+	DefaultAdminRank = 0; -- what rank you want everybody who isn't already ranked to be at
 };
 
 module.BanSettings = { -- ban settings
