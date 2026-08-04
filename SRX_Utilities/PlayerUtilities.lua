@@ -289,25 +289,9 @@ module.SetupPlayer = function(plr:Player)
 			-- DRN = DesiredRankName, DRID = DesiredRankID, DRC = DesiredRankColour
 
 
-			if game.CreatorType ~= Enum.CreatorType.Group then
-				-- SERVER OWNER
-				-------------------------------
-				if game.PrivateServerId ~= "" then --private server
-					local vipsettings = SETTINGS.VIPServerSettings or SETTINGS.GeneralSettings.VIPServerSettings
-					if plr.UserId == game.PrivateServerOwnerId and vipsettings.VIPCommands then
-						DRN,DRID,DRC,DCUP = serverUtil.FindRank(tonumber(vipsettings.ServerOwnerRankId))
-
-						userRanked = true
-
-					end
-
-				end
-				-------------------------------
-
-				if plr.UserId == serverOwner and not userRanked then
-					DRN,DRID,DRC,DCUP,sRank = serverUtil.GetHighestRank()
-					userRanked = true
-				end
+			if plr.UserId == serverOwner and not userRanked then
+				DRN,DRID,DRC,DCUP,sRank = serverUtil.GetHighestRank()
+				userRanked = true
 			end
 
 
@@ -495,7 +479,7 @@ module.SetupPlayer = function(plr:Player)
 		end
 
 		loadPlayerSettings()
-		
+
 		task.defer(function()
 			PanelCSC_Event:FireClient(plr,"updatepanel")
 		end)
