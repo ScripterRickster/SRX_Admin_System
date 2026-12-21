@@ -233,10 +233,13 @@ module.WebSettings = { -- the SRX web panel: manage bans, infractions and more f
 	-- 1. Log in on the web panel with the Roblox account that owns this experience (or owns the group that owns it) and connect the experience
 	-- 2. Put the connection key it shows you below (or, better, in a secret - see ConnectionKeySecret)
 	-- 3. Turn on "Allow HTTP Requests" in Game Settings > Security
+	-- NOTE: the web panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, it will be
+	-- removed from the SR Studios website and offered as a paid service instead. You can host your own copy for free - see "Hosting the web panel
+	-- yourself" in the README (https://github.com/ScripterRickster/SRX_Admin_System#hosting-the-web-panel-yourself)
 	Enabled = false; -- whether this experience talks to the web panel
 	ConnectionKey = ""; -- the connection key from the web panel ("srxk_...") || anyone with this key can act as your game servers, so never share it or put it in a public place file
 	ConnectionKeySecret = ""; -- recommended instead of ConnectionKey: the name of a secret in your experience's Secrets Store (Creator Dashboard > Secrets) that holds the key, restricted to the web panel's domain
-	BaseUrl = "https://sr-studios.onrender.com"; -- where the web panel is hosted
+	BaseUrl = "https://sr-studios.onrender.com"; -- where the web panel is hosted || the SR Studios website, or your own copy (e.g. "https://my-srx-panel.onrender.com")
 	DefaultTheme = "SRX THEME"; -- the ClientThemes entry the web panel uses for staff who haven't picked a theme in-game
 	SyncInfractions = true; -- send new and removed infractions to the web panel
 	ProcessWebActions = true; -- carry out the bans, unbans, kicks, warnings and announcements made on the web panel

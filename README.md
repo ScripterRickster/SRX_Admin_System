@@ -26,6 +26,7 @@ Features (Version 3.0.0):
 - Customizable client settings, like themes, chat prefix, and so on
 - Utilizes ROBLOX's Ban API for managing and banning users
 - Protection against players spamming the admin system's remotes, with optional Discord and web panel reports
+- Update checker: the game's owner is told in-game (and in the V3 panel) when a newer version of SRX is released, which they or the game can turn off
 - Optional feature of including help requests, allowing players to be able to easily communicate with staff
 - Optional feature of utilizing Artificial Intelligience via a chatbot-like panel into the admin system's user-interface to quickly assist staff members with their questions
 - Optional feature of having overhead tags and chat tags
@@ -41,7 +42,10 @@ Features (Version 3.0.0):
 
 - **The V1 panel is gone.** It was discontinued in V2 and V3 removes it. Games that still have `PanelSettings.UIVersion = "v1"` are moved onto the V2 panel automatically (a warning in the output reminds you to update the setting), and any old V1 panel a player still has open is replaced.
 - **New panel versions.** `PanelSettings.UIVersion` can be `"v3"` (the new default) or `"v2"`. With `PanelSettings.AllowPlayerUIChoice` (on by default) every staff member can pick V2 or V3 in the panel's settings page, and their pick is saved.
-- **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `PanelSettings.AllowPlayerUIChoice` and `WebhookSettings.SECURITY_LOGS`.
+- **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `UpdateCheckerSettings`, `PanelSettings.AllowPlayerUIChoice` and `WebhookSettings.SECURITY_LOGS`. Without `UpdateCheckerSettings`, the update checker is on.
+- **What updates on its own.** Games that have the package's auto-updates on get the new system (`Core > SystemDefault > SRX_Admin_System`) automatically. Your `SRXAdminSettings`, `SRX_Commands`, `SRX_Loader` and `SRX_CustomizableAssets` are yours and are never replaced, so your changes to them are safe:
+  - Old `Ban` commands still ban for the right length (V3 understands the seconds they pass and fixes the duration they write into infractions).
+  - The other command fixes below (`Kill`'s `anchor` alias, `Unview`, the parameter order of chat commands) only reach you if you copy those commands from the V3 model into your `SRX_Commands` folder.
 - **Behaviour changes from bug fixes:**
   - Private server owners no longer receive the highest rank. They only get `VIPServerSettings.ServerOwnerRankId` when `VIPCommands` is on (and only if it is higher than the rank they already have). The experience owner (or the owner of the group that owns it) always gets the highest rank.
   - Group rank binds now accept a minimum group rank (`255` or lower) as documented, as well as a specific role id (anything higher).
@@ -64,6 +68,28 @@ Features (Version 3.0.0):
 Live servers then report themselves to the panel, mirror new infractions, and carry out the bans, unbans, kicks, warnings and announcements your staff make on the website. Staff can use the web panel for every experience they have panel access in, and it uses the theme they picked in-game. Optionally, the experience owner can add a Roblox Open Cloud API key (with the user restrictions and data stores permissions for the experience) on the web panel's settings page, so bans apply instantly even when no servers are running and the full ban list comes straight from Roblox.
 
 The web panel rate limits every request. Games and users that keep hitting the limits are blocked for a while and logged for the SR Studios team.
+
+> [!WARNING]
+> The web panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, the web panel will be removed from the SR Studios website and offered as a paid service instead. You can already host your own copy for free (see below), and switching later only means changing `WebSettings.BaseUrl` and reconnecting your experience.
+
+## Hosting the web panel yourself
+
+The web panel is part of the [SR Studios website](https://github.com/ScripterRickster/SR-Studios), which can run just the panel without the rest of the site. The full guide is [SRX-SELF-HOSTING.md](https://github.com/ScripterRickster/SR-Studios/blob/main/SRX-SELF-HOSTING.md). In short:
+
+1. Fork or clone the SR-Studios repository and deploy it on any Node.js 22 host (Render's free tier works): build command `npm install`, start command `npm run srx-panel`.
+2. Create a Roblox OAuth 2.0 app on the [Creator Dashboard](https://create.roblox.com/dashboard/credentials) with the `openid` and `profile` scopes and `<your panel's URL>/verify/roblox/callback` as its redirect URL.
+3. Set the environment variables:
+
+   | Variable | |
+   | --- | --- |
+   | `publicurl` | Your panel's address, e.g. `https://my-srx-panel.onrender.com` |
+   | `robloxclientid`, `robloxclientsecret` | From your Roblox OAuth app |
+   | `mongodb` | A MongoDB connection string (a free MongoDB Atlas cluster works) |
+   | `azuredb` | Optional: an Azure DocumentDB connection string for the long-term history (infractions and the incident log). Without it, everything is kept in `mongodb` |
+   | `srxencryptionkey` | A long random secret that encrypts saved Open Cloud keys. Keep it the same between restarts |
+   | `srxowners` | Optional: your Roblox user id(s), comma-separated, to see the incident log at `/srx/admin` |
+
+4. In your game, set `WebSettings.BaseUrl` to your panel's address, then connect your experience on your panel as described above (for a secret, use your panel's domain as the allowed domain).
 
 ## License
 
