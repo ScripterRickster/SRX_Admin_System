@@ -46,6 +46,7 @@ Features (Version 3.0.0):
 - **What updates on its own.** Games that have the package's auto-updates on get the new system (`Core > SystemDefault > SRX_Admin_System`) automatically. Your `SRXAdminSettings`, `SRX_Commands`, `SRX_Loader` and `SRX_CustomizableAssets` are yours and are never replaced, so your changes to them are safe:
   - Old `Ban` commands still ban for the right length (V3 understands the seconds they pass and fixes the duration they write into infractions).
   - The other command fixes below (`Kill`'s `anchor` alias, `Unview`, the parameter order of chat commands) only reach you if you copy those commands from the V3 model into your `SRX_Commands` folder.
+  - The in-game look was redone for V3 (rank and frozen tags, notifications, warnings, announcements and the help ticket). If your `SRX_CustomizableAssets` still hold the untouched 2.0.1 copies, the system uses the new V3 designs instead when the server starts. Copies you edited are kept as they are; copy the V3 model's `SRX_CustomizableAssets` into your game to get the new look.
 - **Behaviour changes from bug fixes:**
   - Private server owners no longer receive the highest rank. They only get `VIPServerSettings.ServerOwnerRankId` when `VIPCommands` is on (and only if it is higher than the rank they already have). The experience owner (or the owner of the group that owns it) always gets the highest rank.
   - Group rank binds now accept a minimum group rank (`255` or lower) as documented, as well as a specific role id (anything higher).

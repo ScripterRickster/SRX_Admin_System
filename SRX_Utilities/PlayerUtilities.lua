@@ -195,14 +195,13 @@ module.SetupPlayerTag = function(plr:Player)
 				newTag = head:FindFirstChild("SRX_RANKTAG")
 			end
 			if newTag ~= nil then
-				for _,v in pairs(newTag:GetDescendants()) do
-					if string.lower(v.Name) == "ranktext" and v:IsA("TextLabel") then
-						v.Text = plr:GetAttribute("SRX_RANKNAME")
-						v.TextColor3 = plr:GetAttribute("SRX_RANKCOLOUR")
-					elseif string.lower(v.Name) == "overlay" and v:IsA("Frame") then
-						v.BackgroundColor3 = plr:GetAttribute("SRX_RANKCOLOUR") 
-					end
-				end
+				-- styles 2.0.1 tags (RankText / Overlay) as before, plus the v3 tag's outline and staff badge
+				require(UTILITIES:WaitForChild("AssetUtilities")).ApplyRankTag(
+					newTag,
+					tostring(plr:GetAttribute("SRX_RANKNAME")),
+					plr:GetAttribute("SRX_RANKCOLOUR"),
+					plr:GetAttribute("SRX_IS_STAFF") == true
+				)
 
 				newTag.Enabled = OverheadTagStatus[plr.UserId]
 			end

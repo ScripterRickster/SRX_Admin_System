@@ -472,6 +472,20 @@ concern, contact:
 
 _G.SRX_ADMINSYS = script
 
+-- untouched 2.0.1 copies of the customisable assets are swapped for the modern defaults (edited copies are kept);
+-- this has to happen before SRX_Client is handed to the players
+do
+	local assetUtilities = script.SRX_Utilities:FindFirstChild("AssetUtilities")
+	if assetUtilities then
+		local ok, upgraded = pcall(function()
+			return require(assetUtilities).UpgradeStockAssets(script)
+		end)
+		if ok and typeof(upgraded) == "table" and #upgraded > 0 then
+			print("SRX | replaced unmodified 2.0.1 assets with the v3 versions: " .. table.concat(upgraded, ", "))
+		end
+	end
+end
+
 script.SRX_Client.Parent = game.StarterPlayer.StarterPlayerScripts
 
 local events = script.SRX_Events
