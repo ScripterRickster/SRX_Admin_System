@@ -255,6 +255,11 @@ module.SecuritySettings = { -- protection against players spamming the admin sys
 	ReportSpam = true; -- report detected spam to the SECURITY_LOGS webhook and the web panel (when those are turned on)
 };
 
+module.UpdateCheckerSettings = { -- lets the game's owner know when a newer version of SRX is released on GitHub || needs "Allow HTTP Requests" in Game Settings > Security
+	Enabled = true; -- default: true || whether servers check GitHub for a newer SRX release while the game's owner is in them. Only the owner sees the update card in the V3 panel
+	NotifyOwner = true; -- default: true || whether the game's owner gets a notification when they join while an update is out. The owner can also turn these off for themselves in the V3 panel's settings
+};
+
 
 
 module.WebhookProxies = { -- proxies for the webhooks

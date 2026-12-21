@@ -502,6 +502,7 @@ local plrUtilities = require(utilities.PlayerUtilities)
 local serverUtilities = require(utilities.ServerUtilities)
 local webhookUtilities = require(utilities.WebhookUtilities)
 local webUtilities = require(utilities.WebUtilities)
+local updateUtilities = require(utilities.UpdateUtilities)
 ----------------------------------------------------------------
 
 -- V1 was discontinued in V2 and is removed in V3: games still set to "v1" are moved onto the V2 panel
@@ -873,6 +874,14 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 				UIVersion = plrUtilities.GetPanelVersion(plr);
 				AllowUIChoice = plrUtilities.AllowsPanelVersionChoice();
 				Web = webUtilities.GetStatus();
+				-- only for the game's owner; the latest release is pushed with "updateinfo" once GitHub has answered
+				Update = (function()
+					local info = updateUtilities.GetUpdateInfo(plr)
+					if info then
+						updateUtilities.RefreshForPanel(plr)
+					end
+					return info
+				end)();
 			}
 		elseif param1 == "getcommands" then
 			if not canUsePanel(plr) then return nil end
@@ -908,6 +917,9 @@ CSC_Event.OnServerEvent:Connect(function(plr:Player,param1,param2,param3,param4,
 					openAdminPanel(plr,not currPanel.Enabled)
 				end
 			end
+		elseif param1 == "setupdatenotifications" and typeof(param2) == "boolean" then
+			-- only the game's owner (UpdateUtilities checks)
+			updateUtilities.SetNotificationsEnabled(plr,param2)
 		elseif param1 == "cmdactivation" and param2  then
 			task.defer(function()
 				serverUtilities.HandleCommandExecution(plr,param2,true)
@@ -1039,6 +1051,7 @@ for _,v in pairs(game.Players:GetChildren()) do
 end
 
 task.spawn(webUtilities.Start)
+task.spawn(updateUtilities.Start)
 
 game:BindToClose(function()
 	for _,plr in pairs(game.Players:GetPlayers()) do
