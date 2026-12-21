@@ -75,7 +75,7 @@ The web panel rate limits every request. Games and users that keep hitting the l
 
 ## Hosting the web panel yourself
 
-The web panel is part of the [SR Studios website](https://github.com/ScripterRickster/SR-Studios), which can run just the panel without the rest of the site. The full guide is [SRX-SELF-HOSTING.md](https://github.com/ScripterRickster/SR-Studios/blob/main/SRX-SELF-HOSTING.md). In short:
+The web panel is part of the [SR Studios website](https://github.com/ScripterRickster/SR-Studios), which can run just the panel without the rest of the site. The full guide is [SRX-SELF-HOSTING.md](SRX-SELF-HOSTING.md). In short:
 
 1. Fork or clone the SR-Studios repository and deploy it on any Node.js 22 host (Render's free tier works): build command `npm install`, start command `npm run srx-panel`.
 2. Create a Roblox OAuth 2.0 app on the [Creator Dashboard](https://create.roblox.com/dashboard/credentials) with the `openid` and `profile` scopes and `<your panel's URL>/verify/roblox/callback` as its redirect URL.
@@ -87,8 +87,9 @@ The web panel is part of the [SR Studios website](https://github.com/ScripterRic
    | `robloxclientid`, `robloxclientsecret` | From your Roblox OAuth app |
    | `mongodb` | A MongoDB connection string (a free MongoDB Atlas cluster works) |
    | `azuredb` | Optional: an Azure DocumentDB connection string for the long-term history (infractions and the incident log). Without it, everything is kept in `mongodb` |
-   | `srxencryptionkey` | A long random secret that encrypts saved Open Cloud keys. Keep it the same between restarts |
+   | `srxencryptionkey` | A long random secret that encrypts saved Open Cloud keys. Keep it secret, and only change it as described in [Changing the encryption key](SRX-SELF-HOSTING.md#changing-the-encryption-key) |
    | `srxowners` | Optional: your Roblox user id(s), comma-separated, to see the incident log at `/srx/admin` |
+   | `srxencryptionkeyprevious` | Optional, only while changing `srxencryptionkey`: the old key, so saved Open Cloud keys are moved onto the new one |
 
 4. In your game, set `WebSettings.BaseUrl` to your panel's address, then connect your experience on your panel as described above (for a secret, use your panel's domain as the allowed domain).
 
