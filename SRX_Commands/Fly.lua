@@ -38,11 +38,13 @@ module.Parameters = {
 		Description = "Target of the command";
 		Required = true;
 		Class = "User";
+		LayoutOrder = 0;
 	};
 	
 	["SPEED"] = {
 		Description = "The speed you want to fly at";
 		Required = false;
+		LayoutOrder = 1;
 	}
 }
 

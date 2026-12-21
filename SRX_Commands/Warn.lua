@@ -38,11 +38,13 @@ module.Parameters = {
 		Description = "Target of the command";
 		Required = true; 
 		Class = "User";
+		LayoutOrder = 0;
 
 	};
 	["REASON"] = {
 		Description = "Reason for the warn";
 		Required = true;
+		LayoutOrder = 1;
 	};
 	
 }

@@ -85,13 +85,15 @@ module.Execute = function(parameters:table)
 			local targetUserId = target and target.UserId or userID
 
 			if targetUserId then
-				local banReason,banDuration,banPrivateReason = serverUtil.FilterMessage(executor,parameters["REASON"]),parameters["DURATION"],serverUtil.FilterMessage(executor,parameters["EXTRA NOTES"])
-				if banReason == nil then banReason = "No Reason" end
-				banDuration = tonumber(tostring(banDuration))
-				if banDuration == nil then banDuration = -1 else banDuration *= 86400 end
+				local banReason = serverUtil.FilterMessage(executor,parameters["REASON"])
+				local banPrivateReason = serverUtil.FilterMessage(executor,parameters["EXTRA NOTES"])
+				if banReason == nil or banReason == "" then banReason = "No Reason" end
 
+				-- in days; nothing, 0 or -1 bans permanently
+				local banDays = tonumber(tostring(parameters["DURATION"]))
+				if banDays ~= nil and banDays <= 0 then banDays = nil end
 
-				local succ,err = playerUtil.BanPlayer(targetUserId,banReason,banPrivateReason,banDuration,excludeAlts)
+				local succ,err = playerUtil.BanPlayer(targetUserId,banReason,banPrivateReason,banDays,excludeAlts)
 
 
 				if not succ and err then
@@ -100,9 +102,8 @@ module.Execute = function(parameters:table)
 				elseif succ then
 					task.defer(function()
 						local durationText = "Permanent"
-						if banDuration ~= -1 then
-							durationText = banDuration.." Days"
-
+						if banDays ~= nil then
+							durationText = tostring(banDays).." Day(s)"
 						end
 						local infracData = {
 

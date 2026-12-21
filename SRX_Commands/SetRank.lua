@@ -30,11 +30,13 @@ module.Parameters = {
 		Description = "Target of the command";
 		Required = true; 
 		Class = "User";
+		LayoutOrder = 0;
 		
 	};
 	["RANK"] = {
 		Description = "Target rank";
 		Required = true;
+		LayoutOrder = 1;
 	}
 }
 

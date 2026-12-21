@@ -39,6 +39,7 @@ module.Parameters = {
 		Description = "Target user ID"; 
 		Required = true; 
 		Class = "User";
+		LayoutOrder = 0;
 		AnyRank = true; -- can be used on anybody -> ignores rank checks
 
 	};
@@ -46,6 +47,7 @@ module.Parameters = {
 	["REASON"] = {
 		Description = "Reason for the unban";
 		Required = false;
+		LayoutOrder = 1;
 	}
 	
 	

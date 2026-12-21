@@ -55,13 +55,8 @@ module.Execute = function(parameters:table)
 	if meetsRequirements then
 		local executor = parameters.EXECUTOR
 		if serverUtil.PlayerCanUseCommand(executor,script) then
-			local isValid,userID,target = playerUtil.FindPlayer(parameters["TARGET"])
-
-			if target  then
-				CSC_Event:FireClient(executor,"VIEW",executor)
-				execSuccess = true
-			end
-
+			CSC_Event:FireClient(executor,"VIEW",executor)
+			execSuccess = true
 		end
 	end
 	

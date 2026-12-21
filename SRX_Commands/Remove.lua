@@ -38,11 +38,13 @@ module.Parameters = {
 		Description = "Target of the command";
 		Required = true; 
 		Class = "User";
+		LayoutOrder = 0;
 
 	};
 	["TOOL"] = {
 		Description = "Name of the tool";
 		Required = true;
+		LayoutOrder = 1;
 	};
 	
 }

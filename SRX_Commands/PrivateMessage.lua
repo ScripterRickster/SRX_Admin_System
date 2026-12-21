@@ -38,11 +38,13 @@ module.Parameters = {
 		Description = "Target of the command";
 		Required = true;
 		Class = "User";
+		LayoutOrder = 0;
 	};
 	
 	["MESSAGE"] = {
 		Description = "The message you want to send";
 		Required = true;
+		LayoutOrder = 1;
 	}
 }
 
