@@ -36,6 +36,9 @@ local PlayerPlayTimeDDS = DDS:GetDataStore(DSName,"PLAYERPLAYTIME")
 local PlayerSettingsDDS = DDS:GetDataStore(DSName,"PLAYERSETTINGS")
 local PlayerCommandCountDDS = DDS:GetDataStore(DSName,"PLAYERCOMMANDCOUNT")
 ----------------------------------------------------------------
+-- seconds in a day; ban commands from before V3 passed ban lengths in seconds where days are expected now
+local LEGACY_SECONDS_PER_DAY = 86400
+----------------------------------------------------------------
 
 local OverheadTagStatus = {}
 local rtag = ASSETS:WaitForChild("SRX_RANKTAG")
@@ -929,6 +932,17 @@ local function decodeInfractions(stored)
 	return nil
 end
 
+-- Ban commands from before V3 wrote the ban length in seconds as if it were days ("604800 Days" for a week). Nobody
+-- bans for 86400+ days, so a whole multiple of that is turned back into days.
+local function normalizeLegacyDuration(duration)
+	if typeof(duration) ~= "string" then return duration end
+	local amount = tonumber(string.match(duration,"^%s*(%d+)%s+Days?%s*$") or string.match(duration,"^%s*(%d+)%s+Day%(s%)%s*$"))
+	if amount and amount >= LEGACY_SECONDS_PER_DAY and amount % LEGACY_SECONDS_PER_DAY == 0 then
+		return tostring(amount // LEGACY_SECONDS_PER_DAY).." Day(s)"
+	end
+	return duration
+end
+
 -- infracData = { StaffMemberID, InfractionType, Reason, Duration, Deletable, InfractionID (optional) }
 -- returns the saved record, or nil when it could not be saved
 module.RecordPlayerInfraction = function(userid:number,infracData:table)
@@ -945,7 +959,7 @@ module.RecordPlayerInfraction = function(userid:number,infracData:table)
 		StaffMemberID = tonumber(infracData["StaffMemberID"]);
 		InfractionType = infracData["InfractionType"];
 		Reason = infracData["Reason"];
-		Duration = infracData["Duration"];
+		Duration = normalizeLegacyDuration(infracData["Duration"]);
 		CanDelete = infracData["Deletable"] == true;
 		InfractionTime = os.time();
 		InfractionID = infractionID;
@@ -1247,9 +1261,13 @@ module.BanPlayer = function(userid:number,reason:string,privateReason:string,dur
 			excludeAlts = false
 		end
 
+		-- in days; nothing, 0 or less bans permanently. Ban commands from before V3 (which games keep, as SRX_Commands isn't
+		-- part of the package) pass seconds instead, so values that big can only be seconds
 		local days = tonumber(tostring(duration))
 		if days == nil or days <= 0 then
 			duration = -1
+		elseif days >= LEGACY_SECONDS_PER_DAY then
+			duration = math.floor(days)
 		else
 			duration = math.max(1,math.floor(days * 86400))
 		end
