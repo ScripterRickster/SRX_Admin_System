@@ -35,27 +35,31 @@ module.Parameters = {
 	}
 	
 	]]
-	
+
 	["TARGET"] = {
 		Description = "Target of the command";
 		Required = true; 
 		Class = "User";
+		LayoutOrder = 0;
 		RequireLowerRank = true; -- target user's rank must explicitly be lower than the executor's rank
 
 	};
 	["REASON"] = {
 		Description = "Reason for the ban";
 		Required = false;
+		LayoutOrder = 1;
 	};
 	["EXTRA NOTES"] = {
 		Description = "Private information about the ban that the user can't see";
 		Required = false;
+		LayoutOrder = 2;
 	};
 	["DURATION"] = {
 		Description = "Duration of the ban (-1 or nil = permanent) | In Days";
 		Required = false;
+		LayoutOrder = 3;
 	};
-	
+
 }
 
 
@@ -69,13 +73,13 @@ module.SendLog = true -- whether the command is logged or not
 
 module.Execute = function(parameters:table)
 	-- !! BY DEFAULT, ALL PARAMETER TABLES WILL INCLUDE THE PERSON WHO EXECUTED THE COMMAND | IT WILL BE STORED IN AS "EXECUTOR" !!
-	
+
 	local execSuccess = false
 	local meetsRequirements = serverUtil.CheckCommandRequirements(module.Parameters,parameters)
-	
+
 	if meetsRequirements then
 		local executor = parameters.EXECUTOR
-		
+
 		if serverUtil.PlayerCanUseCommand(executor,script) then
 			local isValid,userID,target = playerUtil.FindPlayer(parameters["TARGET"])
 			local targetUserId = target and target.UserId or userID
@@ -88,7 +92,7 @@ module.Execute = function(parameters:table)
 
 
 				local succ,err = playerUtil.BanPlayer(targetUserId,banReason,banPrivateReason,banDuration,excludeAlts)
-					
+
 
 				if not succ and err then
 					warn("Failed to ban: "..tostring(target and target.Name or targetUserId).." ("..tostring(targetUserId)..") | Error: "..tostring(err))
@@ -110,16 +114,16 @@ module.Execute = function(parameters:table)
 						}
 						playerUtil.RecordPlayerInfraction(targetUserId,infracData)
 					end)
-					
+
 					execSuccess = true
 				end
-				
+
 			end
 		end
 	end
-	
+
 	return execSuccess
-	
+
 end
 
 return module
