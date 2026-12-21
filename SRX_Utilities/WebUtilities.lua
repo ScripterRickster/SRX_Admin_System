@@ -862,9 +862,19 @@ local function flushQueues()
 
 	if #queuedInfractionEvents > 0 then
 		local batch = takeBatch(queuedInfractionEvents,MAX_EVENTS_PER_REQUEST)
-		local _,err = request("POST","/api/srx/v1/game/infractions",{events = batch})
+		local response,err = request("POST","/api/srx/v1/game/infractions",{events = batch})
 		if err ~= nil and RETRYABLE_ERRORS[err] then
 			requeueBatch(queuedInfractionEvents,batch)
+		elseif response then
+			-- the web panel writes a limited number of rows per request and says how many events it got to
+			local processed = tonumber(response.processedEvents)
+			if processed and processed > 0 and processed < #batch then
+				local leftOver = {}
+				for i = processed + 1,#batch do
+					table.insert(leftOver,batch[i])
+				end
+				requeueBatch(queuedInfractionEvents,leftOver)
+			end
 		end
 	end
 
