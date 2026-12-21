@@ -10,9 +10,10 @@
 		                        GETPLAYERINFO, GETPLAYERINFRACTIONS, GETMSGLOGS, GETCMDLOGS,
 		                        GETALLHELPREQUESTS, FILTERCLIENTMSG, GETAIRESPONSE
 		CSC_Event:FireServer    CLOSEADMINPANEL, CMDACTIVATION, REMOVEINFRACTION, CHANGEPREFIX,
-		                        CHANGETHEME, HANDLEHELPREQ, SWITCH_SERVERS, SETUIVERSION
+		                        CHANGETHEME, HANDLEHELPREQ, SWITCH_SERVERS, SETUIVERSION,
+		                        SETUPDATENOTIFICATIONS
 		PanelCSC_Event (in)     updatepanel, updatepaneltheme, qactupdate, newmsglog, newcmdlog,
-		                        createhelpreq, removehelpreq, webstatus
+		                        createhelpreq, removehelpreq, webstatus, updateinfo
 
 	The server rate limits remote calls, so any InvokeServer may return nil. Every caller treats nil
 	as "unavailable" and shows an inline empty / retry state instead of erroring.
@@ -261,6 +262,19 @@ local function formatDateTime(unix: number): string
 		return "Unknown time"
 	end
 	return string.format("%s %d, %d · %s", MONTHS[stamp.month] or "?", stamp.day, stamp.year, formatClock(unix))
+end
+
+-- GitHub's ISO 8601 release time ("2026-08-01T12:00:00Z") as "Aug 1, 2026"
+local function formatIsoDate(iso: string?): string?
+	if iso == nil then
+		return nil
+	end
+	local year, month, day = string.match(iso, "^(%d%d%d%d)%-(%d%d)%-(%d%d)")
+	local monthName = MONTHS[tonumber(month) or 0]
+	if year == nil or monthName == nil then
+		return nil
+	end
+	return string.format("%s %d, %s", monthName, tonumber(day) or 0, year)
 end
 
 local function greeting(): string
@@ -998,6 +1012,51 @@ local function newSegmented(options: { { Id: string, Label: string } }, onSelect
 		end
 	end
 
+	return control
+end
+
+-- on / off switch; Set() changes it without calling onChange
+local function newToggle(onChange: (boolean) -> (), props: { [string]: any }?)
+	local track: TextButton = make(
+		"TextButton",
+		merge({
+			Name = "Toggle",
+			AutoButtonColor = false,
+			BackgroundColor3 = THEME.Surface,
+			BackgroundTransparency = THEME.SurfaceHoverTransparency,
+			BorderSizePixel = 0,
+			Text = "",
+			Size = UDim2.fromOffset(46, 26),
+		}, props)
+	)
+	addPill(track)
+	addStroke(track)
+	local knob = newFrame({
+		Name = "Knob",
+		AnchorPoint = Vector2.new(0, 0.5),
+		BackgroundColor3 = THEME.Text,
+		BackgroundTransparency = 0,
+		Position = UDim2.new(0, 3, 0.5, 0),
+		Size = UDim2.fromOffset(20, 20),
+		Parent = track,
+	})
+	addPill(knob)
+
+	local control = { Button = track, Value = false }
+
+	function control.Set(on: boolean)
+		control.Value = on
+		tween(track, {
+			BackgroundColor3 = if on then THEME.Accent else THEME.Surface,
+			BackgroundTransparency = if on then 0 else THEME.SurfaceHoverTransparency,
+		})
+		tween(knob, { Position = if on then UDim2.new(1, -23, 0.5, 0) else UDim2.new(0, 3, 0.5, 0) })
+	end
+
+	track.Activated:Connect(function()
+		control.Set(not control.Value)
+		onChange(control.Value)
+	end)
 	return control
 end
 
@@ -1975,6 +2034,28 @@ local function readWeb(raw: any): { [string]: any }?
 	}
 end
 
+-- SRX update info; the server only sends it to the game's owner (nil for everyone else)
+local function readUpdate(raw: any): { [string]: any }?
+	if type(raw) ~= "table" then
+		return nil
+	end
+	local latest = asString(raw.Latest)
+	if latest == "" then
+		latest = nil -- GitHub hasn't answered yet
+	end
+	return {
+		Current = asString(raw.Current) or "",
+		Latest = latest,
+		Name = asString(raw.Name),
+		Url = asString(raw.Url) or "",
+		PublishedAt = asString(raw.PublishedAt),
+		UpdateAvailable = raw.UpdateAvailable == true and latest ~= nil,
+		CheckedAt = asNumber(raw.CheckedAt),
+		NotificationsAllowed = raw.NotificationsAllowed == true,
+		NotificationsEnabled = raw.NotificationsEnabled == true,
+	}
+end
+
 local function readTheme(raw: any): { [string]: any }
 	local id = if type(raw) == "table" then asString(raw.Id) or "" else ""
 	return {
@@ -2012,6 +2093,7 @@ function App.DefaultConfig(): { [string]: any }
 		UIVersion = "v3",
 		AllowUIChoice = false,
 		Web = nil,
+		Update = nil,
 	}
 end
 
@@ -2046,6 +2128,7 @@ function App.NormalizeConfig(raw: { [string]: any }): { [string]: any }
 		UIVersion = string.lower(asString(raw.UIVersion) or "v3"),
 		AllowUIChoice = raw.AllowUIChoice == true,
 		Web = readWeb(raw.Web),
+		Update = readUpdate(raw.Update),
 	}
 end
 
@@ -2354,11 +2437,55 @@ do
 		Parent = intro,
 	})
 
+	-- SRX update (only the game's owner gets update info from the server)
+	HomePage.ReleaseCard = newCard({ Name = "SRXUpdate", Visible = false, LayoutOrder = 2, Parent = page })
+	local releaseStroke = HomePage.ReleaseCard:FindFirstChildOfClass("UIStroke")
+	if releaseStroke then
+		releaseStroke.Color = THEME.Accent
+		releaseStroke.Transparency = 0.45
+	end
+	addList(HomePage.ReleaseCard, nil, 10)
+	local _, releaseActions = newHeader(HomePage.ReleaseCard, "Update available", "Only you can see this, as the game's owner.", 1)
+	HomePage.ReleaseBadge = newBadge("", THEME.Accent, { Name = "Version", Parent = releaseActions })
+	HomePage.ReleaseText = newParagraph({ Name = "Text", RichText = true, LayoutOrder = 2, Parent = HomePage.ReleaseCard })
+	HomePage.ReleaseDetails = newParagraph({
+		Name = "Details",
+		TextColor3 = THEME.Muted,
+		TextSize = THEME.TextSize.Caption,
+		LayoutOrder = 3,
+		Parent = HomePage.ReleaseCard,
+	})
+	HomePage.ReleaseUrlRow = newFrame({
+		Name = "Url",
+		BackgroundColor3 = THEME.Surface,
+		BackgroundTransparency = THEME.SurfaceTransparency,
+		Size = UDim2.new(1, 0, 0, 36),
+		LayoutOrder = 4,
+		Parent = HomePage.ReleaseCard,
+	})
+	addCorner(HomePage.ReleaseUrlRow)
+	addStroke(HomePage.ReleaseUrlRow)
+	HomePage.ReleaseUrl = newCopyField({
+		Name = "Link",
+		TextColor3 = THEME.Accent,
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, -24, 1, 0),
+		Parent = HomePage.ReleaseUrlRow,
+	})
+	newParagraph({
+		Name = "Note",
+		Text = "Links can't be opened in-game: select the link and copy it into your browser.",
+		TextColor3 = THEME.Muted,
+		TextSize = THEME.TextSize.Caption,
+		LayoutOrder = 5,
+		Parent = HomePage.ReleaseCard,
+	})
+
 	local stats = newFrame({
 		Name = "Stats",
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Size = UDim2.new(1, 0, 0, 0),
-		LayoutOrder = 2,
+		LayoutOrder = 3,
 		Parent = page,
 	})
 	local grid: UIGridLayout = make("UIGridLayout", {
@@ -2404,7 +2531,7 @@ do
 	HomePage.UptimeValue = statCard(3, "Server uptime")
 	HomePage.RankValue = statCard(4, "Your rank")
 
-	local quick = newCard({ Name = "QuickActions", LayoutOrder = 3, Parent = page })
+	local quick = newCard({ Name = "QuickActions", LayoutOrder = 4, Parent = page })
 	addList(quick, nil, 12)
 	newHeader(quick, "Quick actions", "Your most used commands.", 1)
 	HomePage.QuickGrid = newFrame({
@@ -2423,12 +2550,12 @@ do
 	HomePage.QuickState = newStateView(quick, 3)
 	HomePage.QuickState.Set("loading", "Loading quick actions…")
 
-	HomePage.UpdateCard = newCard({ Name = "UpdateLog", Visible = false, LayoutOrder = 4, Parent = page })
+	HomePage.UpdateCard = newCard({ Name = "UpdateLog", Visible = false, LayoutOrder = 5, Parent = page })
 	addList(HomePage.UpdateCard, nil, 10)
 	newHeader(HomePage.UpdateCard, "Update log", nil, 1)
 	HomePage.UpdateText = newParagraph({ Name = "Text", RichText = true, LayoutOrder = 2, Parent = HomePage.UpdateCard })
 
-	HomePage.WebCard = newCard({ Name = "WebPanel", Visible = false, LayoutOrder = 5, Parent = page })
+	HomePage.WebCard = newCard({ Name = "WebPanel", Visible = false, LayoutOrder = 6, Parent = page })
 	addList(HomePage.WebCard, nil, 10)
 	local _, webActions = newHeader(HomePage.WebCard, "Web panel", "Moderate this experience from your browser.", 1)
 	HomePage.WebStatus = newBadge("Disabled", THEME.Muted, { Name = "Status", Parent = webActions })
@@ -2531,6 +2658,41 @@ function HomePage.RenderWeb()
 		setBadge(HomePage.WebStatus, "Not connected", THEME.Warning)
 		HomePage.WebNote.Text = problem or "This server isn't linked to the web panel right now."
 	end
+end
+
+function HomePage.RenderRelease()
+	local update = App.Config.Update
+	local latest = if update and update.UpdateAvailable then update.Latest else nil
+	if update == nil or latest == nil then
+		HomePage.ReleaseCard.Visible = false
+		return
+	end
+	HomePage.ReleaseCard.Visible = true
+	HomePage.ReleaseBadge.Text = "SRX " .. latest
+	HomePage.ReleaseText.Text = string.format(
+		"<b>SRX %s</b> is out, and this game runs <b>%s</b>. To install it, update the SRX package in Studio "
+			.. "(or get the new model from the GitHub release) and publish the game.",
+		escapeRichText(latest),
+		escapeRichText(if update.Current ~= "" then update.Current else "an older version")
+	)
+
+	local name = update.Name
+	if name == "" or name == latest or name == "v" .. latest then
+		name = nil -- the release is just named after its version
+	end
+	local released = formatIsoDate(update.PublishedAt)
+	local details = ""
+	if name and released then
+		details = name .. " · released " .. released
+	elseif name then
+		details = name
+	elseif released then
+		details = "Released " .. released
+	end
+	HomePage.ReleaseDetails.Text = details
+	HomePage.ReleaseDetails.Visible = details ~= ""
+	HomePage.ReleaseUrl.Text = update.Url
+	HomePage.ReleaseUrlRow.Visible = update.Url ~= ""
 end
 
 function HomePage.RefreshQuickActions()
@@ -4898,8 +5060,20 @@ do
 	end, { Parent = versionActions })
 	SettingsPage.VersionSwitch.Set("v3")
 
+	-- update notifications (only the game's owner gets update info from the server) -----------------
+	SettingsPage.UpdateCard = newCard({ Name = "UpdateNotifications", Visible = false, LayoutOrder = 4, Parent = page })
+	local _, updateActions = newHeader(
+		SettingsPage.UpdateCard,
+		"Update notifications",
+		"Get a notification when you join while a newer SRX version is out. Only you see these, as the game's owner.",
+		1
+	)
+	SettingsPage.UpdateToggle = newToggle(function(enabled: boolean)
+		SettingsPage.SetUpdateNotifications(enabled)
+	end, { Parent = updateActions })
+
 	-- about --------------------------------------------------------------------------------------
-	local about = newCard({ Name = "About", LayoutOrder = 4, Parent = page })
+	local about = newCard({ Name = "About", LayoutOrder = 5, Parent = page })
 	addList(about, nil, 8)
 	newHeader(about, "About", nil, 0)
 	local function aboutRow(order: number, caption: string, copyable: boolean?)
@@ -4924,10 +5098,11 @@ do
 		SettingsPage.About[caption] = if copyable then newCopyField(props) else newLabel(props)
 	end
 	aboutRow(1, "SRX version")
-	aboutRow(2, "Panel")
-	aboutRow(3, "Server ID", true)
-	aboutRow(4, "Your rank")
-	aboutRow(5, "Prefix")
+	aboutRow(2, "Latest version")
+	aboutRow(3, "Panel")
+	aboutRow(4, "Server ID", true)
+	aboutRow(5, "Your rank")
+	aboutRow(6, "Prefix")
 end
 
 function SettingsPage.SetCapturing(capturing: boolean)
@@ -5145,6 +5320,50 @@ function SettingsPage.RenderAbout()
 	local rank = SettingsPage.About["Your rank"]
 	rank.Text = config.Rank.Name
 	rank.TextColor3 = config.Rank.Colour
+
+	-- latest release (game's owner only)
+	local update = config.Update
+	local latestLabel = SettingsPage.About["Latest version"]
+	local latestRow = latestLabel.Parent :: Frame
+	latestRow.Visible = update ~= nil
+	if update == nil then
+		return
+	end
+	if update.Latest == nil then
+		latestLabel.Text = "Checking for updates…"
+		latestLabel.TextColor3 = THEME.Muted
+	elseif update.UpdateAvailable then
+		latestLabel.Text = update.Latest .. " (update available)"
+		latestLabel.TextColor3 = THEME.Accent
+	else
+		latestLabel.Text = update.Latest .. " (up to date)"
+		latestLabel.TextColor3 = THEME.Text
+	end
+end
+
+function SettingsPage.RenderUpdate()
+	local update = App.Config.Update
+	local allowed = update ~= nil and update.NotificationsAllowed
+	SettingsPage.UpdateCard.Visible = allowed
+	if allowed then
+		SettingsPage.UpdateToggle.Set(update.NotificationsEnabled)
+	end
+	SettingsPage.RenderAbout()
+end
+
+function SettingsPage.SetUpdateNotifications(enabled: boolean)
+	local update = App.Config.Update
+	if update == nil or not update.NotificationsAllowed then
+		SettingsPage.RenderUpdate()
+		return
+	end
+	if fire("SETUPDATENOTIFICATIONS", enabled) then
+		-- the server saves it and pushes "updateinfo" back
+		update.NotificationsEnabled = enabled
+		toast(if enabled then "Update notifications turned on" else "Update notifications turned off", "success")
+	else
+		SettingsPage.UpdateToggle.Set(update.NotificationsEnabled)
+	end
 end
 
 function SettingsPage.Render()
@@ -5154,7 +5373,7 @@ function SettingsPage.Render()
 	SettingsPage.RenderThemes()
 	SettingsPage.VersionCard.Visible = App.Config.AllowUIChoice
 	SettingsPage.VersionSwitch.Set("v3")
-	SettingsPage.RenderAbout()
+	SettingsPage.RenderUpdate()
 end
 
 ----------------------------------------------------------------
@@ -5275,6 +5494,7 @@ function App.ApplyConfig()
 	HomePage.RenderRank()
 	HomePage.RenderUpdateLog()
 	HomePage.RenderWeb()
+	HomePage.RenderRelease()
 	SettingsPage.Render()
 	CommandsPage.RefreshAvailability()
 	Nav.RefreshAvailability()
@@ -5375,6 +5595,11 @@ local panelHandlers: { [string]: (...any) -> () } = {
 	webstatus = function(web: any)
 		App.Config.Web = readWeb(web)
 		HomePage.RenderWeb()
+	end,
+	updateinfo = function(info: any)
+		App.Config.Update = readUpdate(info)
+		HomePage.RenderRelease()
+		SettingsPage.RenderUpdate()
 	end,
 }
 
