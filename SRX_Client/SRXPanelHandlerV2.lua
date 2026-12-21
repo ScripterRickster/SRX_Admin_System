@@ -1485,3 +1485,102 @@ end
 
 task.defer(setupPanel)
 
+----------------------------------------------------------------
+-- V3: "Switch to the V3 panel" on the settings page when the game lets staff choose their panel
+-- (GETPANELCONFIG AllowUIChoice). The row is copied from the page's own rows so it keeps the V2 look,
+-- and it's skipped quietly if a customised settings page doesn't have them.
+
+local function addV3PanelSwitch()
+	local config = nil
+	for attempt = 1, 3 do
+		local ok, result = pcall(function()
+			return csc_func:InvokeServer("GETPANELCONFIG")
+		end)
+		if ok and typeof(result) == "table" then
+			config = result
+			break
+		end
+		if attempt < 3 then
+			task.wait(3 * attempt) -- the server rate limits remote calls
+		end
+	end
+	if config == nil or config.AllowUIChoice ~= true then
+		return
+	end
+
+	local ok, problem = pcall(function()
+		local settingsPage = mainselection:FindFirstChild("Settings")
+		local mainFrame = settingsPage and settingsPage:FindFirstChild("MainFrame")
+		local list = mainFrame and mainFrame:FindFirstChild("SettingsList")
+		local baseRow = list and (list:FindFirstChild("Prefix") or list:FindFirstChild("Theme"))
+		local styleButton = list and (list:FindFirstChild("ThemeButton", true) or list:FindFirstChild("PrefixButton", true))
+		if list == nil or baseRow == nil or styleButton == nil or not styleButton:IsA("TextButton") then
+			return
+		end
+		if list:FindFirstChild("PanelVersion") then
+			return
+		end
+
+		local row = baseRow:Clone()
+		row.Name = "PanelVersion"
+		for _, child in row:GetChildren() do
+			if child:IsA("GuiObject") and child.Name ~= "Title" and child.Name ~= "Description" then
+				child:Destroy()
+			end
+		end
+		local title = row:FindFirstChild("Title")
+		if title and title:IsA("TextLabel") then
+			title.Text = if title.RichText then "<u>Panel Version</u>" else "Panel Version"
+		end
+		local description = row:FindFirstChild("Description")
+		if description and description:IsA("TextLabel") then
+			description.Text = "Switch to the new V3 admin panel. You can come back to V2 from its settings."
+		end
+
+		local button = styleButton:Clone() :: TextButton
+		for _, child in button:GetChildren() do
+			if not (child:IsA("UICorner") or child:IsA("UIStroke") or child:IsA("UIGradient")) then
+				child:Destroy()
+			end
+		end
+		button.Name = "SwitchToV3"
+		button.Text = "Switch to the V3 panel"
+		button.AnchorPoint = Vector2.new(0.5, 0.5)
+		button.Position = UDim2.new(0.8, 0, 0.5, 0)
+		button.Size = UDim2.new(0.34, 0, 0.42, 0)
+		button.SizeConstraint = Enum.SizeConstraint.RelativeXY
+		button.Visible = true
+		button.Parent = row
+
+		local lastOrder = 0
+		for _, sibling in list:GetChildren() do
+			if sibling:IsA("GuiObject") then
+				lastOrder = math.max(lastOrder, sibling.LayoutOrder)
+			end
+		end
+		row.LayoutOrder = lastOrder + 1
+		row.Visible = true
+		row.Parent = list
+
+		local switching = false
+		button.Activated:Connect(function()
+			if switching then
+				return
+			end
+			switching = true
+			button.Text = "Switching..."
+			-- the server reopens the panel as V3; if it doesn't (e.g. rate limited), the button comes back
+			csc_event:FireServer("SETUIVERSION", "v3")
+			task.delay(5, function()
+				switching = false
+				button.Text = "Switch to the V3 panel"
+			end)
+		end)
+	end)
+	if not ok then
+		warn("SRX | V2 panel: couldn't add the V3 panel switch: " .. tostring(problem))
+	end
+end
+
+task.spawn(addV3PanelSwitch)
+
