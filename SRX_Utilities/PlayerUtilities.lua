@@ -694,6 +694,9 @@ end
 ----------------------------------------------------------------
 
 
+-- Finds a player by user id or name. An exact user id or name wins; a partial name only counts when it matches a single
+-- player in this server (prefixes before other partial matches). Text made of digits is also tried as a user id. Players
+-- who aren't in this server are looked up by exact username (or user id), in which case plrObject is nil.
 module.FindPlayer = function(username:string,userid:number)
 	local isValidPlayer,userID,plrObject = false,false,nil
 	local userIdNumber = tonumber(userid)
@@ -702,42 +705,54 @@ module.FindPlayer = function(username:string,userid:number)
 
 	normalizedUsername = string.lower(normalizedUsername)
 	local hasUsername = normalizedUsername ~= ""
+	if userIdNumber == nil and string.match(normalizedUsername,"^%d+$") then
+		userIdNumber = tonumber(normalizedUsername)
+	end
 
-	for _,v in pairs(game.Players:GetChildren()) do
+	local prefixMatch,prefixMatches,partialMatch,partialMatches = nil,0,nil,0
+	for _,v in ipairs(game.Players:GetPlayers()) do
 		local pN = string.lower(v.Name)
-		local pUID = v.UserId
 
-
-		if (userIdNumber ~= nil and pUID == userIdNumber) or (hasUsername and string.find(pN,normalizedUsername,1,true) ~= nil) then
-			isValidPlayer = true
-			userID = pUID
-			plrObject = v
-			return isValidPlayer,userID,plrObject
+		if (userIdNumber ~= nil and v.UserId == userIdNumber) or (hasUsername and pN == normalizedUsername) then
+			return true,v.UserId,v
 		end
 
+		-- numbers are ids, so they never match part of a name
+		if hasUsername and userIdNumber == nil then
+			if string.sub(pN,1,string.len(normalizedUsername)) == normalizedUsername then
+				prefixMatch,prefixMatches = v,prefixMatches + 1
+			elseif string.find(pN,normalizedUsername,1,true) ~= nil then
+				partialMatch,partialMatches = v,partialMatches + 1
+			end
+		end
+	end
 
+	local found = nil
+	if prefixMatches == 1 then
+		found = prefixMatch
+	elseif prefixMatches == 0 and partialMatches == 1 then
+		found = partialMatch
+	end
+	if found then
+		return true,found.UserId,found
 	end
 
 	if userIdNumber ~= nil then
-		local succ,temp_name = pcall(function()
+		local succ = pcall(function()
 			return game.Players:GetNameFromUserIdAsync(userIdNumber)
 		end)
 		if succ then
-			isValidPlayer = true
-			plrObject = nil
-			userID = userIdNumber
-			return isValidPlayer,userID,plrObject
+			return true,userIdNumber,nil
 		end
-	else
+	end
+
+	if hasUsername then
 		local succ,temp_id = pcall(function()
 			return game.Players:GetUserIdFromNameAsync(normalizedUsername)
 		end)
 
-		if succ then
-			isValidPlayer = true
-			plrObject = nil
-			userID = temp_id
-			return isValidPlayer,userID,plrObject
+		if succ and temp_id then
+			return true,temp_id,nil
 		end
 	end
 
@@ -745,7 +760,6 @@ module.FindPlayer = function(username:string,userid:number)
 end
 
 ----------------------------------------------------------------
-
 module.SetPlayerRank = function(plr:Player,rank_id:number)
 	if plr then
 
@@ -1102,8 +1116,10 @@ module.CreatePlayerHelpRequest = function(plr:Player)
 	local helpCMDSettings = SETTINGS.HelpCMDSettings or SETTINGS.AdministrativeSettings.HelpCMDSettings
 	if plr and helpCMDSettings ~= nil and helpCMDSettings["Enabled"] then
 		if activeHelpRequests[plr.UserId] == nil then
-			activeHelpRequests[plr.UserId] = true
-			PanelCSC_Event:FireAllClients("CREATEHELPREQ",plr)
+			-- the value is when the request was made (unix time), so panels can show how long it has been waiting
+			local requestedAt = os.time()
+			activeHelpRequests[plr.UserId] = requestedAt
+			serverUtil.FireToPanelUsers("CREATEHELPREQ",plr,requestedAt)
 		end
 	end
 end
@@ -1112,7 +1128,7 @@ module.RemovePlayerHelpRequest = function(plr:Player)
 	if plr then
 
 		if activeHelpRequests[plr.UserId] then
-			PanelCSC_Event:FireAllClients("REMOVEHELPREQ",plr)
+			serverUtil.FireToPanelUsers("REMOVEHELPREQ",plr)
 			activeHelpRequests[plr.UserId] = nil
 		end
 	end
