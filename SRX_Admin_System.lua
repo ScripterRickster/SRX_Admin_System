@@ -562,7 +562,19 @@ local awaitingRequests = {
 
 }
 ----------------------------------------------------------------
-MS:SubscribeAsync("SRX_GLOBALANNOUNCEMENTS",function(info)
+-- SubscribeAsync can fail or hang (it never returns in unpublished places), which must not stop the admin system from loading
+local function subscribeToTopic(topic:string,callback:(any) -> ())
+	task.spawn(function()
+		local succ,err = pcall(function()
+			MS:SubscribeAsync(topic,callback)
+		end)
+		if not succ then
+			warn("SRX ADMIN SYSTEM | could not subscribe to "..topic.."; cross-server features may not work: "..tostring(err))
+		end
+	end)
+end
+
+subscribeToTopic("SRX_GLOBALANNOUNCEMENTS",function(info)
 	local data = HTTP:JSONDecode(info.Data)
 
 	local staffID = data["STAFF_ID"]
@@ -572,7 +584,7 @@ MS:SubscribeAsync("SRX_GLOBALANNOUNCEMENTS",function(info)
 
 end)
 
-MS:SubscribeAsync("SRX_CHECKFORPLAYER",function(req)
+subscribeToTopic("SRX_CHECKFORPLAYER",function(req)
 	local data = HTTP:JSONDecode(req.Data)
 
 	local reqID = data.RequestID
@@ -604,7 +616,7 @@ MS:SubscribeAsync("SRX_CHECKFORPLAYER",function(req)
 end)
 
 
-MS:SubscribeAsync("SRX_RECEIVEREQUEST",function(req)
+subscribeToTopic("SRX_RECEIVEREQUEST",function(req)
 	local data = HTTP:JSONDecode(req.Data)
 
 	local reqID = data.RequestID
