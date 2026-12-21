@@ -45,6 +45,11 @@ local REQUEST_BUDGET_WINDOW = 60
 local MAX_QUEUED_EVENTS = 200
 local MAX_EVENTS_PER_REQUEST = 50
 local MAX_INCIDENTS_PER_REQUEST = 25
+-- the web panel takes up to 200 staff and 1000 removals per request
+local MAX_STAFF_PER_REQUEST = 100
+local MAX_REMOVED_PER_REQUEST = 500
+-- errors that mean "try again later" rather than "this will never work"
+local RETRYABLE_ERRORS = {rate_limited = true, paused = true, budget = true, network_error = true, server_error = true}
 
 local jobId = game.JobId ~= "" and game.JobId or "studio"
 
@@ -97,11 +102,14 @@ local started = false
 local requestTokens,requestTokensUpdated = REQUEST_BUDGET,os.clock()
 
 local queuedInfractionEvents = {}
-local queuedStaff = {} -- [userId] = Player
+local queuedStaff = {} -- [userId] = their staff entry, taken when queued so it can still be sent after they leave
 local queuedStaffRemovals = {} -- [userId] = true
 local queuedIncidents = {}
-local processedActions = {} -- [actionId] = true, so a re-delivered action is not carried out twice
-local processedActionOrder = {}
+-- [actionId] = "running", or { ok, error, result } once done. A re-delivered action is answered again instead of being
+-- carried out twice.
+local actionOutcomes = {}
+local actionOutcomeOrder = {}
+local pendingAcks = {} -- [actionId] = true for acknowledgements that couldn't be sent yet
 
 local heartbeatInFlight,pollInFlight,flushInFlight = false,false,false
 local nextHeartbeatAt,nextPollAt,nextFlushAt = 0,0,0
@@ -195,6 +203,11 @@ end
 
 local function isPanelPlayer(plr:Player):boolean
 	return plr:GetAttribute("SRX_CANUSEPANEL") == true or plr:GetAttribute("SRX_IS_STAFF") == true
+end
+
+-- ranks in private servers can come from the server's owner (VIPServerSettings), so they aren't web panel ranks
+local function reportsStaff():boolean
+	return not (game.PrivateServerId ~= "" and game.PrivateServerOwnerId ~= 0)
 end
 
 local function buildStaffEntry(plr:Player)
@@ -390,6 +403,19 @@ end
 local function request(method:string,path:string,body:any?)
 	if not state.Enabled then return nil,"disabled" end
 	if os.clock() < state.PausedUntil then return nil,"paused" end
+
+	local encodedBody = nil
+	if body ~= nil then
+		local encoded,json = pcall(function()
+			return HttpService:JSONEncode(body)
+		end)
+		if not encoded then
+			debugWarn("could not encode a request to",path,json)
+			return nil,"encode_error"
+		end
+		encodedBody = json
+	end
+
 	if not takeRequestToken() then return nil,"budget" end
 
 	local options = {
@@ -403,10 +429,8 @@ local function request(method:string,path:string,body:any?)
 			["X-SRX-Job"] = jobId;
 			["X-SRX-Version"] = getVersion();
 		};
+		Body = encodedBody;
 	}
-	if body ~= nil then
-		options.Body = HttpService:JSONEncode(body)
-	end
 
 	local succ,response = pcall(function()
 		return HttpService:RequestAsync(options)
@@ -462,11 +486,12 @@ local function sendHeartbeat(closing:boolean?)
 	heartbeatInFlight = true
 
 	local playerIds,staff = {},{}
+	local reportStaff = reportsStaff()
 	for _,plr in ipairs(Players:GetPlayers()) do
 		if #playerIds < 200 then
 			table.insert(playerIds,plr.UserId)
 		end
-		if isPanelPlayer(plr) and plr:GetAttribute("SRX_RANKID") ~= nil then
+		if reportStaff and #staff < MAX_STAFF_PER_REQUEST and isPanelPlayer(plr) and plr:GetAttribute("SRX_RANKID") ~= nil then
 			table.insert(staff,buildStaffEntry(plr))
 		end
 	end
@@ -695,20 +720,54 @@ actionHandlers.lookup = function(targetId:number)
 	return true,{banned = banInfo ~= nil and banInfo.Banned == true, ban = ban, infractions = list}
 end
 
-local function rememberAction(actionId:string):boolean
-	if processedActions[actionId] then return false end
-	processedActions[actionId] = true
-	table.insert(processedActionOrder,actionId)
-	while #processedActionOrder > 300 do
-		processedActions[table.remove(processedActionOrder,1)] = nil
+local function rememberOutcome(actionId:string,outcome)
+	if actionOutcomes[actionId] == nil then
+		table.insert(actionOutcomeOrder,actionId)
+		while #actionOutcomeOrder > 300 do
+			local oldest = table.remove(actionOutcomeOrder,1)
+			actionOutcomes[oldest] = nil
+			pendingAcks[oldest] = nil
+		end
 	end
-	return true
+	actionOutcomes[actionId] = outcome
+end
+
+-- tells the web panel how an action went. Acknowledgements that can't be sent yet are retried with the queues.
+local function sendAck(actionId:string)
+	local outcome = actionOutcomes[actionId]
+	if typeof(outcome) ~= "table" then
+		pendingAcks[actionId] = nil
+		return
+	end
+
+	local _,err = request("POST","/api/srx/v1/game/actions/"..HttpService:UrlEncode(actionId).."/ack",{
+		ok = outcome.ok;
+		error = outcome.error;
+		result = outcome.result;
+	})
+	if err ~= nil and RETRYABLE_ERRORS[err] then
+		pendingAcks[actionId] = true
+	else
+		pendingAcks[actionId] = nil
+		if err then
+			debugWarn("could not acknowledge action",actionId,err)
+		end
+	end
 end
 
 local function processAction(action)
 	if typeof(action) ~= "table" or action.id == nil then return end
 	local actionId = tostring(action.id)
-	if not rememberAction(actionId) then return end
+
+	-- delivered again because the acknowledgement was lost or late: answer again instead of doing it twice
+	local known = actionOutcomes[actionId]
+	if known ~= nil then
+		if typeof(known) == "table" then
+			sendAck(actionId)
+		end
+		return
+	end
+	rememberOutcome(actionId,"running")
 
 	local actionType = string.lower(tostring(action.type))
 	local params = typeof(action.params) == "table" and action.params or {}
@@ -733,14 +792,12 @@ local function processAction(action)
 		end
 	end
 
-	local _,err = request("POST","/api/srx/v1/game/actions/"..HttpService:UrlEncode(actionId).."/ack",{
+	rememberOutcome(actionId,{
 		ok = ok;
 		error = errorMessage and string.sub(errorMessage,1,500) or nil;
 		result = result;
 	})
-	if err then
-		debugWarn("could not acknowledge action",actionId,err)
-	end
+	sendAck(actionId)
 end
 
 local function pollActions()
@@ -748,18 +805,23 @@ local function pollActions()
 	pollInFlight = true
 
 	local response = request("GET","/api/srx/v1/game/actions?limit=10")
-	pollInFlight = false
-
 	if response and typeof(response.actions) == "table" then
 		state.PollAfter = clamp(response.pollAfter,5,120,state.PollAfter)
+		-- one at a time and in order, so dependent actions (unbanning and then banning the same player) can't overtake
+		-- each other. The next poll waits for these.
 		for _,action in ipairs(response.actions) do
-			task.spawn(processAction,action)
+			local succ,problem = pcall(processAction,action)
+			if not succ then
+				debugWarn("could not process a web panel action:",problem)
+			end
 		end
 		-- a full page means more are waiting
 		if #response.actions >= 10 then
 			nextPollAt = os.clock() + 2
 		end
 	end
+
+	pollInFlight = false
 end
 
 ----------------------------------------------------------------
@@ -793,38 +855,51 @@ local function flushQueues()
 	if flushInFlight then return end
 	flushInFlight = true
 
+	for actionId in pairs(pendingAcks) do
+		if os.clock() < state.PausedUntil then break end
+		sendAck(actionId)
+	end
+
 	if #queuedInfractionEvents > 0 then
 		local batch = takeBatch(queuedInfractionEvents,MAX_EVENTS_PER_REQUEST)
 		local _,err = request("POST","/api/srx/v1/game/infractions",{events = batch})
-		if err == "rate_limited" or err == "paused" or err == "budget" or err == "network_error" or err == "server_error" then
+		if err ~= nil and RETRYABLE_ERRORS[err] then
 			requeueBatch(queuedInfractionEvents,batch)
 		end
 	end
 
 	if next(queuedStaff) ~= nil or next(queuedStaffRemovals) ~= nil then
 		local staff,removed = {},{}
-		for userId,plr in pairs(queuedStaff) do
-			if plr.Parent == Players and isPanelPlayer(plr) then
-				table.insert(staff,buildStaffEntry(plr))
-			else
-				table.insert(removed,userId)
-			end
+		local sentStaff,sentRemovals = {},{}
+		for userId,entry in pairs(queuedStaff) do
+			if #staff >= MAX_STAFF_PER_REQUEST then break end
+			table.insert(staff,entry)
+			sentStaff[userId] = entry
 		end
 		for userId in pairs(queuedStaffRemovals) do
+			if #removed >= MAX_REMOVED_PER_REQUEST then break end
 			table.insert(removed,userId)
+			sentRemovals[userId] = true
 		end
 
 		local _,err = request("POST","/api/srx/v1/game/staff",{staff = staff, removed = removed})
-		if err == nil or (err ~= "rate_limited" and err ~= "paused" and err ~= "budget" and err ~= "network_error" and err ~= "server_error") then
-			table.clear(queuedStaff)
-			table.clear(queuedStaffRemovals)
+		if err == nil or not RETRYABLE_ERRORS[err] then
+			-- only what was sent: anything queued while the request was out goes next time
+			for userId,entry in pairs(sentStaff) do
+				if queuedStaff[userId] == entry then
+					queuedStaff[userId] = nil
+				end
+			end
+			for userId in pairs(sentRemovals) do
+				queuedStaffRemovals[userId] = nil
+			end
 		end
 	end
 
 	if #queuedIncidents > 0 then
 		local batch = takeBatch(queuedIncidents,MAX_INCIDENTS_PER_REQUEST)
 		local _,err = request("POST","/api/srx/v1/game/incidents",{incidents = batch})
-		if err == "rate_limited" or err == "paused" or err == "budget" or err == "network_error" or err == "server_error" then
+		if err ~= nil and RETRYABLE_ERRORS[err] then
 			requeueBatch(queuedIncidents,batch)
 		end
 	end
@@ -847,8 +922,9 @@ local function registerListeners()
 	end)
 
 	playerUtil.AddListener("StaffUpdated",function(plr)
-		if isPanelPlayer(plr) then
-			queuedStaff[plr.UserId] = plr
+		if not reportsStaff() then return end
+		if isPanelPlayer(plr) and plr:GetAttribute("SRX_RANKID") ~= nil then
+			queuedStaff[plr.UserId] = buildStaffEntry(plr)
 			queuedStaffRemovals[plr.UserId] = nil
 		else
 			queuedStaff[plr.UserId] = nil

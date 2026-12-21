@@ -36,8 +36,10 @@ local PlayerPlayTimeDDS = DDS:GetDataStore(DSName,"PLAYERPLAYTIME")
 local PlayerSettingsDDS = DDS:GetDataStore(DSName,"PLAYERSETTINGS")
 local PlayerCommandCountDDS = DDS:GetDataStore(DSName,"PLAYERCOMMANDCOUNT")
 ----------------------------------------------------------------
--- seconds in a day; ban commands from before V3 passed ban lengths in seconds where days are expected now
+-- seconds in a day. Ban commands from before V3 pass ban lengths in seconds where days are expected now; anything over
+-- LEGACY_MAX_BAN_DAYS (the longest ban the web panel allows, 100 years) can only be seconds
 local LEGACY_SECONDS_PER_DAY = 86400
+local LEGACY_MAX_BAN_DAYS = 36500
 ----------------------------------------------------------------
 
 local OverheadTagStatus = {}
@@ -96,6 +98,7 @@ local defaultSettingsTable = {
 	["SRX_THEME"] = "";
 	["SRX_THEME_TRANSPARENCY"] = 0;
 	["SRX_UI_VERSION"] = ""; -- the panel version this player picked ("" = the game's default)
+	["SRX_UPDATE_NOTIFICATIONS"] = true; -- only used for the game's owner: whether they get notified about SRX updates
 }
 
 ----------------------------------------------------------------
@@ -520,9 +523,8 @@ module.SetupPlayer = function(plr:Player)
 			PanelCSC_Event:FireClient(plr,"updatepanel")
 		end)
 
-		if plr:GetAttribute("SRX_CANUSEPANEL") or plr:GetAttribute("SRX_IS_STAFF") then
-			notifyListeners("StaffUpdated",plr)
-		end
+		-- everyone is reported, so the web panel also hears about players who are no longer staff
+		notifyListeners("StaffUpdated",plr)
 
 
 
@@ -933,12 +935,14 @@ local function decodeInfractions(stored)
 end
 
 -- Ban commands from before V3 wrote the ban length in seconds as if it were days ("604800 Days" for a week). Nobody
--- bans for 86400+ days, so a whole multiple of that is turned back into days.
+-- bans for more than LEGACY_MAX_BAN_DAYS, so bigger numbers are turned back into days.
 local function normalizeLegacyDuration(duration)
 	if typeof(duration) ~= "string" then return duration end
-	local amount = tonumber(string.match(duration,"^%s*(%d+)%s+Days?%s*$") or string.match(duration,"^%s*(%d+)%s+Day%(s%)%s*$"))
-	if amount and amount >= LEGACY_SECONDS_PER_DAY and amount % LEGACY_SECONDS_PER_DAY == 0 then
-		return tostring(amount // LEGACY_SECONDS_PER_DAY).." Day(s)"
+	local amount = tonumber(string.match(duration,"^%s*(%d+%.?%d*)%s+Days?%s*$") or string.match(duration,"^%s*(%d+%.?%d*)%s+Day%(s%)%s*$"))
+	if amount and amount > LEGACY_MAX_BAN_DAYS then
+		local days = math.floor(amount / LEGACY_SECONDS_PER_DAY * 100 + 0.5) / 100
+		local text = if days == math.floor(days) then string.format("%d",days) else tostring(days)
+		return text.." Day(s)"
 	end
 	return duration
 end
@@ -1109,13 +1113,23 @@ module.SetPlayerUIVersion = function(plr:Player,uiVersion:string)
 	end
 end
 
+-- whether the game's owner wants notifications about SRX updates (UpdateUtilities checks who's asking)
+module.SetPlayerUpdateNotifications = function(plr:Player,enabled:boolean)
+	if plr and typeof(enabled) == "boolean" then
+		plr:SetAttribute("SRX_UPDATE_NOTIFICATIONS",enabled)
+		task.spawn(module.SavePlayerSettings,plr)
+	end
+end
+
 module.SavePlayerSettings = function(plr:Player)
-	if plr then
+	-- if the saved settings couldn't be read when they joined, these are defaults and must not replace them
+	if plr and settingsLoaded[plr.UserId] == true then
 		local currPlrSettings = {}
 
 		for sN,sV in pairs(defaultSettingsTable) do
-			if plr:GetAttribute(sN) then
-				currPlrSettings[sN] = plr:GetAttribute(sN)
+			local value = plr:GetAttribute(sN)
+			if value ~= nil then
+				currPlrSettings[sN] = value
 			else
 				currPlrSettings[sN] = sV
 			end
@@ -1266,7 +1280,7 @@ module.BanPlayer = function(userid:number,reason:string,privateReason:string,dur
 		local days = tonumber(tostring(duration))
 		if days == nil or days <= 0 then
 			duration = -1
-		elseif days >= LEGACY_SECONDS_PER_DAY then
+		elseif days > LEGACY_MAX_BAN_DAYS then
 			duration = math.floor(days)
 		else
 			duration = math.max(1,math.floor(days * 86400))
