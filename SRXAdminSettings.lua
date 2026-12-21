@@ -71,8 +71,8 @@ module.RankBinds = {
 		--[[
 		
 		[group_id] = {
-			[rankid] = min_group_rank;
-			[rankid] = min_group_rank;
+			[rankid] = group_rank_or_role_id; -- 255 or lower = the minimum rank in the group, anything higher = a specific role id
+			[rankid] = group_rank_or_role_id;
 		};
 		
 		[0] = {
@@ -91,7 +91,7 @@ module.RankBinds = {
 		--[0] = 0;
 	};
 	
-	DefaultAdminRank = 5; -- what rank you want everybody who isn't already ranked to be at
+	DefaultAdminRank = 0; -- what rank you want everybody who isn't already ranked to be at
 };
 
 module.BanSettings = { -- ban settings
@@ -173,7 +173,7 @@ module.AI_Services = { -- if you wish to include a "chatbot" in the admin panel 
 	Enabled = false; -- whether this feature is enabled
 	OpenCloudAPI_Key = ""; -- put your OpenRouter API key here
 	MinRank = 0; -- minimum rank required to be able to use this feature if enabled
-	AI_Model = ""; -- the model of which is used through OpenRouter | Ex: "deepseek/deepseek-chat-v3.1:free"
+	AI_Model = ""; -- the model of which is used through OpenRouter | Ex: "inclusionai/ling-3.0-flash:free"
 	Max_Tokens = 2048; -- how long the response is based on tokens || higher the token amount, the longer the response and vice versa
 	FilterAIMessages = true; -- whether to filter AI messages or not through Roblox's Filtering System
 }
@@ -192,14 +192,16 @@ module.DecorativeSettings = {
 
 
 module.PanelSettings = { 
-	UIVersion = "v2"; -- default: v2 || set to "v1" or 'v2" for whichever version of the user-interface you want to use || WARNING: "v1" USER INTERFACE WILL EVENTUALLY BE DEPRECEATED AND ALL USERS WILL HAVE TO MIGRATE TO THE "v2" USER INTERFACE
+	UIVersion = "v3"; -- default: v3 || "v3" -> the new V3 panel, "v2" -> the V2 panel || the V1 panel was discontinued in V2 and removed in V3, so "v1" now opens the V2 panel
 	-- also note that module.UIVersion is not required to be included in your config file
+
+	AllowPlayerUIChoice = true; -- whether staff can switch between the V2 and V3 panels from the panel's settings page (their choice is saved)
 	
 	SystemAccessType = "Tool"; -- whether you use a tool to bring up the UI, or you click on a button at the top || "Tool" -> a tool that you equip to bring up the UI, "Button"  -> a button that you click at the top of your screen to bring up the UI || any invalid options will be treated by the default option of a "tool"
 	
 	UpdateLog = { -- update log description area
 		Enabled = true; -- whether to show the update log inside of the admin panel
-		Text = "SRX Admin V2 Release 🔥"; -- description for the update log - supports richtext
+		Text = "SRX Admin V3 Release 🔥 | New V3 panel, the SRX web panel and request spam protection"; -- description for the update log - supports richtext
 	};
 	
 	CommandConsoleSettings = { -- settings for the built-in command console
@@ -227,10 +229,38 @@ module.PanelSettings = {
 
 
 
+module.WebSettings = { -- the SRX web panel: manage bans, infractions and more for this experience from your browser || https://sr-studios.onrender.com/srx
+	-- 1. Log in on the web panel with the Roblox account that owns this experience (or owns the group that owns it) and connect the experience
+	-- 2. Put the connection key it shows you below (or, better, in a secret - see ConnectionKeySecret)
+	-- 3. Turn on "Allow HTTP Requests" in Game Settings > Security
+	Enabled = false; -- whether this experience talks to the web panel
+	ConnectionKey = ""; -- the connection key from the web panel ("srxk_...") || anyone with this key can act as your game servers, so never share it or put it in a public place file
+	ConnectionKeySecret = ""; -- recommended instead of ConnectionKey: the name of a secret in your experience's Secrets Store (Creator Dashboard > Secrets) that holds the key, restricted to the web panel's domain
+	BaseUrl = "https://sr-studios.onrender.com"; -- where the web panel is hosted
+	DefaultTheme = "SRX THEME"; -- the ClientThemes entry the web panel uses for staff who haven't picked a theme in-game
+	SyncInfractions = true; -- send new and removed infractions to the web panel
+	ProcessWebActions = true; -- carry out the bans, unbans, kicks, warnings and announcements made on the web panel
+	EnableInStudio = false; -- whether Studio test servers connect too (they will process web actions like live servers do)
+};
+
+module.SecuritySettings = { -- protection against players spamming the admin system's remotes
+	RemoteRateLimits = {
+		Enabled = true; -- whether requests over the limits below are dropped
+		FunctionCalls = 120; -- data requests (RemoteFunction) each player can make...
+		EventCalls = 40; -- ...and actions (RemoteEvent) each player can send...
+		Window = 10; -- ...within this many seconds
+		KickThreshold = 0; -- kick a player once this many of their requests were dropped in one burst (0 = never kick)
+	};
+
+	ReportSpam = true; -- report detected spam to the SECURITY_LOGS webhook and the web panel (when those are turned on)
+};
+
+
+
 module.WebhookProxies = { -- proxies for the webhooks
 	-- {proxy link, can queue (so like adding /queue to the end of the link, but make sure the proxy service supports links with /queue)}
+	-- only use HTTPS proxies: the webhook link (including its secret token) is sent to the proxy
 
-	{"http://c4.play2go.cloud:20894/api/webhooks/",false},
 	{"https://webhook.newstargeted.com/api/webhooks/",false},
 	{"https://webhook.lewisakura.moe/api/webhooks/",true},
 }
@@ -329,6 +359,24 @@ module.WebhookSettings = { -- settings for discord webhooks
 	["HELP_TICKET_LOGS"] = {
 		Enabled = false; -- whether or not if the system sends a log every time a user submits a help ticket
 		EmbedColour = Color3.fromRGB(255,255,255);
+		WebhookLink = "";
+		Mentionable_Ids = { --ids to mention when the webhook is sent
+
+			Roles = {
+				-- discord role id's
+				-- Ex: 123456789
+			};
+
+			Users = {
+				-- discord user id's
+				-- Ex: 987654321
+			};
+
+		};
+	};
+	["SECURITY_LOGS"] = {
+		Enabled = false; -- whether or not if the system sends a log when a player is caught spamming the admin system's remotes (see SecuritySettings)
+		EmbedColour = Color3.fromRGB(255,77,79);
 		WebhookLink = "";
 		Mentionable_Ids = { --ids to mention when the webhook is sent
 

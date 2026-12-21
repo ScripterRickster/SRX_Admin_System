@@ -92,7 +92,28 @@ local defaultSettingsTable = {
 	["SRX_PREFIX"] = SETTINGS.Prefix;
 	["SRX_THEME"] = "";
 	["SRX_THEME_TRANSPARENCY"] = 0;
+	["SRX_UI_VERSION"] = ""; -- the panel version this player picked ("" = the game's default)
 }
+
+----------------------------------------------------------------
+-- other systems (like WebUtilities) subscribe here instead of requiring this module in a loop
+local listeners = {
+	--[eventName] = {callback, ...}
+	-- events: "InfractionCreated"(userId, record), "InfractionDeleted"(userId, infractionId, staffId), "StaffUpdated"(plr), "PlayerLeft"(plr)
+}
+
+module.AddListener = function(eventName:string,callback:(...any) -> ())
+	if listeners[eventName] == nil then
+		listeners[eventName] = {}
+	end
+	table.insert(listeners[eventName],callback)
+end
+
+local function notifyListeners(eventName:string,...)
+	for _,callback in ipairs(listeners[eventName] or {}) do
+		task.spawn(callback,...)
+	end
+end
 
 ----------------------------------------------------------------
 local playerCommandCount = {
@@ -114,8 +135,13 @@ local playerJoinTime = {
 }
 
 local staffCount = 0
+local MAX_CHAT_LOGS = 500
+local settingsLoaded = {} -- [userId] = whether the player's saved settings were read successfully
+local commandCountsUnavailable = {} -- [userId] = true when the saved command counts could not be read
+local manualRanks = {} -- [userId] = rank id given with SetRank this session (saved when SaveRanks is on)
 ----------------------------------------------------------------
-local _,currentServerID,_,serverOwner = webhookUtil.getServerInfo()
+local _,currentServerID = webhookUtil.getServerInfo()
+local gameOwnerId = webhookUtil.getGameOwnerId()
 ----------------------------------------------------------------
 
 local function getCrossServerPlayerInfo(userid:number)
@@ -228,50 +254,24 @@ module.SetupPlayer = function(plr:Player)
 			end
 		end
 
-		if game:GetAttribute("SRX_SERVERLOCK") then
-			if game.CreatorType ~= Enum.CreatorType.Group then
-				if game.PrivateServerId ~= "" then
-					if plr.UserId ~= game.PrivateServerOwnerId then
-						plr:Kick("SERVER IS LOCKED")
-					end
-				else
-					if plr.UserId ~= game.CreatorId then
-						plr:Kick("SERVER IS LOCKED")
-					end
-				end
-			end
-		end
-
 		local pChar = plr.Character or plr.CharacterAdded:Wait()
 
 		local b_srx_attach = Instance.new("Attachment")
 		b_srx_attach.Name = "SRX_ATTACHMENT"
 		b_srx_attach.Parent = pChar:WaitForChild("HumanoidRootPart")
 
-		local joins = serverUtil.GetDataFromDDS(tostring(plr.UserId),PlayerJoinsDDS)
-		if joins == 0 or joins == nil then
-			joins = 0
-			task.defer(function()
-				serverUtil.SaveDataToDDS(tostring(plr.UserId),InfractionDDS,HTTPS:JSONEncode({}))
-			end)
-
-		end
-		joins += 1
-		task.defer(function()
-			serverUtil.SaveDataToDDS(tostring(plr.UserId),PlayerJoinsDDS,joins)
+		local joins = serverUtil.UpdateDataInDDS(tostring(plr.UserId),PlayerJoinsDDS,function(oldJoins)
+			return (tonumber(oldJoins) or 0) + 1
 		end)
+		joins = tonumber(joins) or 0
 
-		local playTime = serverUtil.GetDataFromDDS(tostring(plr.UserId),PlayerPlayTimeDDS)
-
-		if tonumber(tostring(playTime)) == nil then
-			playTime = 0
-			task.defer(function()
-				serverUtil.SaveDataToDDS(tostring(plr.UserId),PlayerPlayTimeDDS,playTime)
-			end)
-		end
+		local playTime,playTimeLoaded = serverUtil.GetDataFromDDS(tostring(plr.UserId),PlayerPlayTimeDDS)
+		playTime = tonumber(tostring(playTime)) or 0
 
 		playerJoinTime[plr.UserId]["PreviousTotalTime"] = playTime
 		playerJoinTime[plr.UserId]["JoinTime"] = os.time()
+		-- a failed read must not be saved back over the real play time when the player leaves
+		playerJoinTime[plr.UserId]["Loaded"] = playTimeLoaded
 
 
 
@@ -288,34 +288,18 @@ module.SetupPlayer = function(plr:Player)
 			local DRN,DRID,DRC,DCUP,sRank = nil,nil,nil,nil,false
 			-- DRN = DesiredRankName, DRID = DesiredRankID, DRC = DesiredRankColour
 
-
-			if game.CreatorType ~= Enum.CreatorType.Group then
-				-- SERVER OWNER
-				-------------------------------
-				if game.PrivateServerId ~= "" then --private server
-					local vipsettings = SETTINGS.VIPServerSettings or SETTINGS.GeneralSettings.VIPServerSettings
-					if plr.UserId == game.PrivateServerOwnerId and vipsettings.VIPCommands then
-						DRN,DRID,DRC,DCUP = serverUtil.FindRank(tonumber(vipsettings.ServerOwnerRankId))
-
-						userRanked = true
-
-					end
-
-				end
-				-------------------------------
-
-				if plr.UserId == serverOwner and not userRanked then
-					DRN,DRID,DRC,DCUP,sRank = serverUtil.GetHighestRank()
-					userRanked = true
-				end
+			-------------------------------
+			-- GAME OWNER (the experience's creator, or the owner of the group that owns it)
+			if gameOwnerId ~= 0 and plr.UserId == gameOwnerId then
+				DRN,DRID,DRC,DCUP,sRank = serverUtil.GetHighestRank()
+				userRanked = true
 			end
-
 
 			-------------------------------
 			-- USERS
 			if not userRanked then
 				for _,u in pairs(SETTINGS.RankBinds.Users) do
-					if string.lower(u[1]) == string.lower(plr.Name) or u[1] == plr.UserId then
+					if string.lower(tostring(u[1])) == string.lower(plr.Name) or tonumber(u[1]) == plr.UserId then
 						DRN,DRID,DRC,DCUP,sRank = serverUtil.FindRank(tonumber(u[2]))
 						if DRN and DRID then
 							userRanked = true
@@ -327,28 +311,34 @@ module.SetupPlayer = function(plr:Player)
 
 			-------------------------------
 			-- GROUPS
+			-- a bind value of 255 or less is the minimum rank in the group, anything higher is a role id
 
 			if not userRanked then
 				for gid,g in pairs(SETTINGS.RankBinds.Groups) do
-					local pRanks = GS:GetRolesInGroupAsync(plr.UserId,gid)
-					if pRanks and pRanks.Roles then
+					local succ,pRanks = pcall(function()
+						return GS:GetRolesInGroupAsync(plr.UserId,tonumber(gid))
+					end)
+					if succ and typeof(pRanks) == "table" and typeof(pRanks.Roles) == "table" then
+						local bestRankId = nil
 						for rid,rgid in pairs(g) do
-							for _,v in pairs(pRanks.Roles) do
-								if v.Id == tonumber(rgid) then
-									DRN,DRID,DRC,DCUP,sRank = serverUtil.FindRank(tonumber(rid))
-									if DRN and DRID then
-										userRanked = true
+							local bindValue,srxRankId = tonumber(rgid),tonumber(rid)
+							if bindValue ~= nil and srxRankId ~= nil and (bestRankId == nil or srxRankId > bestRankId) then
+								for _,v in pairs(pRanks.Roles) do
+									local qualifies = (bindValue <= 255 and tonumber(v.Rank) ~= nil and tonumber(v.Rank) >= bindValue) or (bindValue > 255 and v.Id == bindValue)
+									if qualifies then
+										bestRankId = srxRankId
 										break
 									end
 								end
 							end
-							if userRanked then
+						end
+						if bestRankId ~= nil then
+							DRN,DRID,DRC,DCUP,sRank = serverUtil.FindRank(bestRankId)
+							if DRN and DRID then
+								userRanked = true
 								break
 							end
 						end
-					end
-					if userRanked then
-						break
 					end
 				end
 			end
@@ -357,8 +347,11 @@ module.SetupPlayer = function(plr:Player)
 			-- GAMEPASSES
 			if not userRanked then
 				for gpid,g in pairs(SETTINGS.RankBinds.Gamepasses) do
-					if MPS:UserOwnsGamePassAsync(plr.UserId,tonumber(gpid)) then
-						DRN,DRID,DRC,DCUP,sRank = serverUtil.FindRank(tonumber(gpid))
+					local succ,ownsPass = pcall(function()
+						return MPS:UserOwnsGamePassAsync(plr.UserId,tonumber(gpid))
+					end)
+					if succ and ownsPass then
+						DRN,DRID,DRC,DCUP,sRank = serverUtil.FindRank(tonumber(g))
 						if DRN and DRID then
 							userRanked = true
 							break
@@ -376,7 +369,7 @@ module.SetupPlayer = function(plr:Player)
 					local succ,res = pcall(function()
 						return MPS:PlayerOwnsAssetAsync(plr,tonumber(aid))
 					end)
-					if res then
+					if succ and res then
 						DRN,DRID,DRC,DCUP,sRank = serverUtil.FindRank(tonumber(a))
 						if DRN and DRID then
 							userRanked = true
@@ -390,10 +383,10 @@ module.SetupPlayer = function(plr:Player)
 
 			if not userRanked and saveRanks then
 				local result = serverUtil.GetDataFromDDS(tostring(plr.UserId),RankDDS)
-				if result ~= nil then
-					result = HTTPS:JSONDecode(result)
-					DRN,DRID,DRC,DCUP,sRank = result[1],result[2],result[3],result[4],result[5]
-					userRanked = true
+				local savedRankId = module.DecodeSavedRank(result)
+				if savedRankId ~= nil then
+					DRN,DRID,DRC,DCUP,sRank = serverUtil.FindRank(savedRankId)
+					userRanked = DRN ~= nil and DRID ~= nil
 				end
 			end
 
@@ -415,6 +408,19 @@ module.SetupPlayer = function(plr:Player)
 				else
 					DRN,DRID,DRC,DCUP,sRank = serverUtil.GetLowestRank()
 					userRanked = true
+				end
+			end
+
+			-------------------------------
+			-- PRIVATE SERVER OWNER
+			-- only gets the configured VIP rank, and only when that is higher than the rank they already have
+			if game.PrivateServerId ~= "" and game.PrivateServerOwnerId ~= 0 and plr.UserId == game.PrivateServerOwnerId and plr.UserId ~= gameOwnerId then
+				local vipsettings = SETTINGS.VIPServerSettings or SETTINGS.GeneralSettings.VIPServerSettings
+				if typeof(vipsettings) == "table" and vipsettings.VIPCommands then
+					local vRN,vRID,vRC,vCUP,vStaff = serverUtil.FindRank(tonumber(vipsettings.ServerOwnerRankId))
+					if vRN and vRID and (DRID == nil or vRID > DRID) then
+						DRN,DRID,DRC,DCUP,sRank = vRN,vRID,vRC,vCUP,vStaff
+					end
 				end
 			end
 
@@ -457,40 +463,51 @@ module.SetupPlayer = function(plr:Player)
 
 		setupPlayerRank()
 
-
+		-- locked servers only let staff in (plus the experience owner and the private server's owner)
+		if game:GetAttribute("SRX_SERVERLOCKED") and not plr:GetAttribute("SRX_IS_STAFF") and plr.UserId ~= gameOwnerId and plr.UserId ~= game.PrivateServerOwnerId then
+			plr:Kick("This server has been locked by the staff team.")
+			return
+		end
 
 		local function loadPlayerSettings()
-			local plrSettings = serverUtil.GetDataFromDDS(tostring(plr.UserId),PlayerSettingsDDS)
+			local plrSettings,loaded = serverUtil.GetDataFromDDS(tostring(plr.UserId),PlayerSettingsDDS)
 			local playerSettingsTable = table.clone(defaultSettingsTable)
 
 			if plrSettings ~= nil then
-				plrSettings = HTTPS:JSONDecode(plrSettings)
+				local decoded,decodedSettings = pcall(function()
+					return HTTPS:JSONDecode(plrSettings)
+				end)
 
-				for vName,v in pairs(plrSettings) do
-					if playerSettingsTable[vName] ~= nil then
-						playerSettingsTable[vName] = v
+				if decoded and typeof(decodedSettings) == "table" then
+					for vName,v in pairs(decodedSettings) do
+						if playerSettingsTable[vName] ~= nil then
+							playerSettingsTable[vName] = v
+						end
 					end
 				end
 			end
 
+			-- if the read failed, the defaults below must not be saved over the player's real settings
+			settingsLoaded[plr.UserId] = loaded
 
 			for sName,st in pairs(playerSettingsTable) do
 				plr:SetAttribute(sName,st)
 			end
 
-			local succ1,res = pcall(function()
-				return serverUtil.GetDataFromDDS(tostring(plr.UserId),PlayerCommandCountDDS)
-			end)
+			local res,countsLoaded = serverUtil.GetDataFromDDS(tostring(plr.UserId),PlayerCommandCountDDS)
+			playerCommandCount[tostring(plr.UserId)] = {}
 
-			if succ1 then
-
-				if res == nil or tostring(res) == "null" then
-					playerCommandCount[tostring(plr.UserId)] = {}
-				else
-					res = HTTPS:JSONDecode(res)
-					playerCommandCount[tostring(plr.UserId)] = res
+			if countsLoaded then
+				if res ~= nil and tostring(res) ~= "null" then
+					local decoded,decodedCounts = pcall(function()
+						return HTTPS:JSONDecode(res)
+					end)
+					if decoded and typeof(decodedCounts) == "table" then
+						playerCommandCount[tostring(plr.UserId)] = decodedCounts
+					end
 				end
-
+			else
+				commandCountsUnavailable[plr.UserId] = true
 			end
 		end
 
@@ -499,6 +516,10 @@ module.SetupPlayer = function(plr:Player)
 		task.defer(function()
 			PanelCSC_Event:FireClient(plr,"updatepanel")
 		end)
+
+		if plr:GetAttribute("SRX_CANUSEPANEL") or plr:GetAttribute("SRX_IS_STAFF") then
+			notifyListeners("StaffUpdated",plr)
+		end
 
 
 
@@ -594,8 +615,12 @@ module.SetupPlayer = function(plr:Player)
 				end)
 			end
 
-			table.insert(chatlogs,{plr.UserId,os.time(os.date("!*t")),msg})
-			PanelCSC_Event:FireAllClients("newmsglog",{plr.UserId,os.time(os.date("!*t")),msg})
+			local logEntry = {plr.UserId,os.time(),msg}
+			table.insert(chatlogs,logEntry)
+			while #chatlogs > MAX_CHAT_LOGS do
+				table.remove(chatlogs,1)
+			end
+			serverUtil.FireToPanelUsers("newmsglog",logEntry)
 
 			if logMessages then
 				webhookUtil.SendLog(chatlogsWebhook,webhookUtil.FormatChatLogWebhook(plr,msg))
@@ -605,34 +630,65 @@ module.SetupPlayer = function(plr:Player)
 end
 
 module.PlayerLeft = function(plr:Player)
-	module.SavePlayerSettings(plr)
-	serverUtil.SaveDataToDDS(tostring(plr.UserId),PlayerCommandCountDDS,HTTPS:JSONEncode(playerCommandCount[tostring(plr.UserId)]))
+	local userId = plr.UserId
+
+	if settingsLoaded[userId] then
+		module.SavePlayerSettings(plr)
+	end
+	if not commandCountsUnavailable[userId] and playerCommandCount[tostring(userId)] ~= nil then
+		serverUtil.SaveDataToDDS(tostring(userId),PlayerCommandCountDDS,HTTPS:JSONEncode(playerCommandCount[tostring(userId)]))
+	end
 	module.RemovePlayerHelpRequest(plr)
 
-	local totalPlayTime = module.GetPlayerPlayTime(plr.UserId)
-	serverUtil.SaveDataToDDS(tostring(plr.UserId),PlayerPlayTimeDDS,totalPlayTime)
+	local totalPlayTime = module.GetPlayerPlayTime(userId)
+	if playerJoinTime[userId] and playerJoinTime[userId]["Loaded"] then
+		serverUtil.SaveDataToDDS(tostring(userId),PlayerPlayTimeDDS,totalPlayTime)
+	end
 
 	if logJoins then
 		webhookUtil.SendLog(joinLogsWebhook,webhookUtil.FormatJoinLogWebhook(plr,"LEAVE",0,totalPlayTime))
 	end
 
-	if saveRanks then
-		local dds_data = {plr:GetAttribute("SRX_RANKNAME"),plr:GetAttribute("SRX_RANKID"),plr:GetAttribute("SRX_RANKCOLOUR")}
-		dds_data = HTTPS:JSONEncode(dds_data)
-		serverUtil.SaveDataToDDS(tostring(plr.UserId),RankDDS,dds_data)
+	-- only ranks given with the SetRank command are saved, so rank binds (groups, gamepasses, ...) always stay authoritative
+	if saveRanks and manualRanks[userId] ~= nil then
+		serverUtil.SaveDataToDDS(tostring(userId),RankDDS,HTTPS:JSONEncode({RankId = manualRanks[userId]}))
 	end
 
 	if plr:GetAttribute("SRX_IS_STAFF") then
 		staffCount -= 1
 	end
 
-	playerJoinTime[plr.UserId] = {}
-	trackedUsers[plr.UserId] = {}
-	playerCommandCount[tostring(plr.UserId)] = {}
+	playerJoinTime[userId] = {}
+	trackedUsers[userId] = {}
+	-- nil (not {}) so a second PlayerLeft for the same player (BindToClose + PlayerRemoving) can't save empty counts
+	playerCommandCount[tostring(userId)] = nil
+	settingsLoaded[userId] = nil
+	commandCountsUnavailable[userId] = nil
+	manualRanks[userId] = nil
+
+	serverUtil.ClearRemoteBudget(plr)
+	notifyListeners("PlayerLeft",plr)
 
 	for _,v in pairs(game.Players:GetChildren()) do
 		task.spawn(module.UntrackPlayer,v,plr)
 	end
+end
+
+-- saved ranks are { RankId = n }; v2 saved { rankName, rankId, rankColour }
+module.DecodeSavedRank = function(saved)
+	if saved == nil then return nil end
+
+	local decoded = saved
+	if typeof(saved) == "string" then
+		local succ,res = pcall(function()
+			return HTTPS:JSONDecode(saved)
+		end)
+		if not succ then return nil end
+		decoded = res
+	end
+
+	if typeof(decoded) ~= "table" then return nil end
+	return tonumber(decoded.RankId) or tonumber(decoded[2])
 end
 
 ----------------------------------------------------------------
@@ -695,14 +751,20 @@ module.SetPlayerRank = function(plr:Player,rank_id:number)
 
 		local rank_name,rank_id,rank_colour,can_use_panel,sRank = serverUtil.FindRank(rank_id,nil)
 		if rank_id ~= nil and rank_name ~= nil then
+			local wasStaff = plr:GetAttribute("SRX_IS_STAFF") == true
+
 			plr:SetAttribute("SRX_RANKID",rank_id)
 			plr:SetAttribute("SRX_RANKNAME",rank_name)
 			plr:SetAttribute("SRX_RANKCOLOUR",rank_colour)
 			plr:SetAttribute("SRX_CANUSEPANEL",can_use_panel)
 			plr:SetAttribute("SRX_IS_STAFF",sRank)
 
-			if not sRank then
+			manualRanks[plr.UserId] = rank_id
+
+			if wasStaff and not sRank then
 				staffCount -= 1
+			elseif sRank and not wasStaff then
+				staffCount += 1
 			end
 
 
@@ -726,8 +788,7 @@ module.SetPlayerRank = function(plr:Player,rank_id:number)
 				if pTool then pTool:Destroy() end
 				if cTool then cTool:Destroy() end
 
-				local panelUI = plr.PlayerGui:FindFirstChild("SRXPanelUI") or plr.PlayerGui:FindFirstChild("SRXPanelUI_V2")
-				if panelUI then panelUI:Destroy() end
+				module.DestroyPanelGuis(plr)
 				CSC_Event:FireClient(plr,"DESTROYACCESSBUTTON")
 
 			else
@@ -735,17 +796,16 @@ module.SetPlayerRank = function(plr:Player,rank_id:number)
 				local char = plr.Character or plr.CharacterAdded:Wait()
 				local cTool = char:FindFirstChild("SRXAdminTool")
 
-				if string.lower(aType) == "tool" then
-					if pTool == nil and cTool == nil then
-						ASSETS:WaitForChild("SRXAdminTool"):Clone().Parent = plr.Backpack
-					end
-				elseif string.lower(aType) == "button" then
+				if string.lower(tostring(aType)) == "button" then
 					CSC_Event:FireClient(plr,"SETUPACCESSBUTTON")
+				elseif pTool == nil and cTool == nil then
+					ASSETS:WaitForChild("SRXAdminTool"):Clone().Parent = plr.Backpack
 				end
 
 
 			end
 
+			notifyListeners("StaffUpdated",plr)
 
 			task.defer(function()
 				module.SetupPlayerTag(plr)
@@ -757,8 +817,69 @@ module.SetPlayerRank = function(plr:Player,rank_id:number)
 	end
 end
 
+----------------------------------------------------------------
+-- admin panel guis
+
+-- SRXPanelUI is the discontinued V1 panel; it is only listed so leftover copies get cleaned up
+module.PanelGuiNames = {"SRXPanelUI_V3","SRXPanelUI_V2","SRXPanelUI"}
+
+module.GetPanelGui = function(plr:Player)
+	local playerGui = plr:FindFirstChildOfClass("PlayerGui")
+	if playerGui == nil then return nil end
+	for _,guiName in ipairs(module.PanelGuiNames) do
+		local gui = playerGui:FindFirstChild(guiName)
+		if gui then return gui end
+	end
+	return nil
+end
+
+module.DestroyPanelGuis = function(plr:Player)
+	local playerGui = plr:FindFirstChildOfClass("PlayerGui")
+	if playerGui == nil then return end
+	for _,guiName in ipairs(module.PanelGuiNames) do
+		for _,gui in ipairs(playerGui:GetChildren()) do
+			if gui.Name == guiName then
+				gui:Destroy()
+			end
+		end
+	end
+end
+
+-- the game's panel version: "v2" or "v3". V1 was discontinued in V2 and removed in V3, so "v1" now opens V2
+module.GetDefaultPanelVersion = function()
+	local panelSettings = SETTINGS.PanelSettings
+	local configured = (typeof(panelSettings) == "table" and panelSettings.UIVersion) or SETTINGS.UIVersion
+	configured = string.lower(tostring(configured or "v3"))
+
+	if configured == "v1" or configured == "v2" then
+		return "v2"
+	end
+	return "v3"
+end
+
+module.AllowsPanelVersionChoice = function()
+	local panelSettings = SETTINGS.PanelSettings
+	return not (typeof(panelSettings) == "table" and panelSettings.AllowPlayerUIChoice == false)
+end
+
+-- the panel version this player sees: their own pick (when allowed), otherwise the game's default
+module.GetPanelVersion = function(plr:Player)
+	if module.AllowsPanelVersionChoice() then
+		local chosen = string.lower(tostring(plr:GetAttribute("SRX_UI_VERSION") or ""))
+		if chosen == "v2" or chosen == "v3" then
+			return chosen
+		end
+	end
+	return module.GetDefaultPanelVersion()
+end
+
 module.GetPlayerRankInfo = function(username:string,userid:number)
-	local isValidPlayer,plrID,plrObject = module.FindPlayer(username,userid)
+	local isValidPlayer,plrID,plrObject = false,nil,nil
+	if typeof(username) == "Instance" and username:IsA("Player") then
+		isValidPlayer,plrObject = true,username
+	else
+		isValidPlayer,plrID,plrObject = module.FindPlayer(username,userid)
+	end
 
 	local rank_id,rank_name,rank_colour,can_use_panel,is_staff_rank = nil,nil,nil,nil,false
 
@@ -780,94 +901,113 @@ end
 
 ----------------------------------------------------------------
 
+-- infractions are stored per user as a JSON string of { [infractionId] = record }
+local function decodeInfractions(stored)
+	if stored == nil then return {} end
+	if typeof(stored) == "table" then return stored end
 
+	local succ,decoded = pcall(function()
+		return HTTPS:JSONDecode(stored)
+	end)
+	if succ and typeof(decoded) == "table" then return decoded end
+
+	-- unreadable data is never overwritten
+	return nil
+end
+
+-- infracData = { StaffMemberID, InfractionType, Reason, Duration, Deletable, InfractionID (optional) }
+-- returns the saved record, or nil when it could not be saved
 module.RecordPlayerInfraction = function(userid:number,infracData:table)
-	local isValidPlayer,plrID,plrObject = module.FindPlayer(nil,userid)
+	local isValidPlayer,plrID = module.FindPlayer(nil,userid)
+	if not isValidPlayer or tonumber(plrID) == nil or typeof(infracData) ~= "table" then return nil end
+	plrID = tonumber(plrID)
 
-	if isValidPlayer then
-		local duration = infracData["Duration"]
-		local reason = infracData["Reason"]
-		local infracType = infracData["InfractionType"]
-		local staffMemID = infracData["StaffMemberID"]
-		local canRemove = infracData["Deletable"]
-		local infractionID = HTTPS:GenerateGUID(false)
-		local staffMemName = game.Players:GetNameFromUserIdAsync(staffMemID)
-		if plrID and staffMemName ~= nil then
-			local utcTime = os.time(os.date("!*t"))
-
-			local currInfractions = serverUtil.GetDataFromDDS(tostring(userid),InfractionDDS)
-			currInfractions = HTTPS:JSONDecode(currInfractions)
-			if currInfractions ~= nil then
-				local newInfraction = {
-					StaffMemberID = tonumber(staffMemID);
-					InfractionType = infracType;
-					Reason = reason;
-					Duration = duration;
-					CanDelete = canRemove;
-					InfractionTime = utcTime;
-					InfractionID = infractionID;
-				}
-
-				currInfractions[tostring(infractionID)] = newInfraction
-
-				task.defer(function()
-					serverUtil.SaveDataToDDS(tostring(userid),InfractionDDS,HTTPS:JSONEncode(currInfractions))
-				end)
-
-				if logInfractions then
-					task.defer(function()
-						webhookUtil.SendLog(infractionsWebhook,webhookUtil.FormatInfractionLogWebhook(plrID,newInfraction,"CREATE"))
-					end)
-				end
-			end
-		end
+	local infractionID = infracData["InfractionID"]
+	if typeof(infractionID) ~= "string" or infractionID == "" or string.len(infractionID) > 64 then
+		infractionID = HTTPS:GenerateGUID(false)
 	end
+
+	local newInfraction = {
+		StaffMemberID = tonumber(infracData["StaffMemberID"]);
+		InfractionType = infracData["InfractionType"];
+		Reason = infracData["Reason"];
+		Duration = infracData["Duration"];
+		CanDelete = infracData["Deletable"] == true;
+		InfractionTime = os.time();
+		InfractionID = infractionID;
+	}
+
+	local wrote = false
+	local _,updated = serverUtil.UpdateDataInDDS(tostring(plrID),InfractionDDS,function(stored)
+		local currInfractions = decodeInfractions(stored)
+		wrote = currInfractions ~= nil
+		if currInfractions == nil then return nil end
+
+		currInfractions[infractionID] = newInfraction
+		return HTTPS:JSONEncode(currInfractions)
+	end)
+
+	if not (updated and wrote) then return nil end
+
+	if logInfractions then
+		task.defer(function()
+			webhookUtil.SendLog(infractionsWebhook,webhookUtil.FormatInfractionLogWebhook(plrID,newInfraction,"CREATE"))
+		end)
+	end
+
+	notifyListeners("InfractionCreated",plrID,newInfraction)
+	return newInfraction
+end
+
+-- removes a deletable infraction (permission checks are up to the caller); returns whether it was removed
+module.DeletePlayerInfraction = function(userid:number,infracID:string,staffId:number?)
+	userid = tonumber(userid)
+	if userid == nil or typeof(infracID) ~= "string" then return false end
+
+	local removed = nil
+	local _,updated = serverUtil.UpdateDataInDDS(tostring(userid),InfractionDDS,function(stored)
+		removed = nil
+		local currInfractions = decodeInfractions(stored)
+		if currInfractions == nil or typeof(currInfractions[infracID]) ~= "table" or currInfractions[infracID]["CanDelete"] ~= true then
+			return nil
+		end
+
+		removed = currInfractions[infracID]
+		currInfractions[infracID] = nil
+		return HTTPS:JSONEncode(currInfractions)
+	end)
+
+	if not updated or removed == nil then return false end
+
+	if logInfractions then
+		local tempInfracInfo = table.clone(removed)
+		task.defer(function()
+			webhookUtil.SendLog(infractionsWebhook,webhookUtil.FormatInfractionLogWebhook(userid,tempInfracInfo,"DELETE"))
+		end)
+	end
+
+	notifyListeners("InfractionDeleted",userid,infracID,staffId)
+	return true
 end
 
 module.RemovePlayerInfraction = function(userid:number,infracID,staffMem:Player)
-	local isValidPlayer,plrID,plrObject = module.FindPlayer(nil,userid)
+	if infracID == nil or staffMem == nil then return end
 
-	if isValidPlayer and infracID and staffMem then
-
-		local staffRankID = staffMem:GetAttribute("SRX_RANKID")
-		local mfr = SETTINGS.ManageInfractionRank or SETTINGS.AdministrativeSettings.ManageInfractionRank
-		if tonumber(tostring(staffRankID)) >= mfr then
-			local currInfractions = serverUtil.GetDataFromDDS(tostring(userid),InfractionDDS)
-			local decodeSuccess,decodedInfractions = pcall(function()
-				return HTTPS:JSONDecode(currInfractions)
-			end)
-			if not decodeSuccess or type(decodedInfractions) ~= "table" then return end
-			currInfractions = decodedInfractions
-			if currInfractions[infracID] then
-				local canDelete = currInfractions[infracID]["CanDelete"]
-
-				if canDelete then
-					if logInfractions then
-						local tempInfracInfo = table.clone(currInfractions[infracID])
-						task.defer(function()
-							webhookUtil.SendLog(infractionsWebhook,webhookUtil.FormatInfractionLogWebhook(plrID,tempInfracInfo,"DELETE"))
-						end)
-					end
-					currInfractions[infracID] = nil
-					task.defer(function()
-						serverUtil.SaveDataToDDS(tostring(userid),InfractionDDS,HTTPS:JSONEncode(currInfractions))
-					end)
-				end
-			end
-		end
+	local staffRankID = tonumber(tostring(staffMem:GetAttribute("SRX_RANKID")))
+	local mfr = tonumber(SETTINGS.ManageInfractionRank or SETTINGS.AdministrativeSettings.ManageInfractionRank)
+	if staffRankID ~= nil and mfr ~= nil and staffRankID >= mfr then
+		module.DeletePlayerInfraction(userid,tostring(infracID),staffMem.UserId)
 	end
 end
 
 module.GetPlayerInfractions = function(userid:number)
-	local isValidPlayer,plrID,plrObject = module.FindPlayer(nil,userid)
+	local isValidPlayer,plrID = module.FindPlayer(nil,userid)
 
-	if isValidPlayer then
-		local plrInfractions = serverUtil.GetDataFromDDS(tostring(userid),InfractionDDS)
+	if isValidPlayer and tonumber(plrID) ~= nil then
+		local plrInfractions,loaded = serverUtil.GetDataFromDDS(tostring(plrID),InfractionDDS)
+		if not loaded then return nil end
 
-		if plrInfractions == nil then return nil end
-		local allInfracs = HTTPS:JSONDecode(plrInfractions)
-
-		return allInfracs
+		return decodeInfractions(plrInfractions)
 	end
 	return nil
 end
@@ -908,7 +1048,7 @@ module.GetChatLogs = function(plr:Player)
 end
 ----------------------------------------------------------------
 module.SetPlayerPrefix = function(plr:Player,prefix:string)
-	if plr and prefix then
+	if plr and typeof(prefix) == "string" and string.len(prefix) == 1 then
 		plr:SetAttribute("SRX_PREFIX",prefix)
 		task.spawn(module.SavePlayerSettings,plr)
 	end
@@ -926,8 +1066,18 @@ module.SetPlayerTheme = function(plr:Player,theme:string)
 				plr:SetAttribute("SRX_THEME_TRANSPARENCY",0)
 			end
 			PanelCSC_Event:FireClient(plr,"UPDATEPANELTHEME",tostring(themeInfo.ThemeID),themeInfo.ThemeTransparency)
+			task.spawn(module.SavePlayerSettings,plr)
+			notifyListeners("StaffUpdated",plr)
 		end
 
+	end
+end
+
+module.SetPlayerUIVersion = function(plr:Player,uiVersion:string)
+	if plr and typeof(uiVersion) == "string" then
+		plr:SetAttribute("SRX_UI_VERSION",string.lower(uiVersion))
+		task.spawn(module.SavePlayerSettings,plr)
+		notifyListeners("StaffUpdated",plr)
 	end
 end
 
@@ -1018,67 +1168,61 @@ end
 
 ----------------------------------------------------------------
 
+-- returns nil when the ban history could not be read, otherwise { Banned, StartTime, Duration, DisplayReason, PrivateReason }
+module.GetPlayerBanInfo = function(userid:number)
+	userid = tonumber(userid)
+	if userid == nil then return nil end
+
+	local success, pages = pcall(function()
+		return game.Players:GetBanHistoryAsync(userid)
+	end)
+
+	if not success or not pages then
+		if SETTINGS.EnableDebugComments  or SETTINGS.GeneralSettings.EnableDebugComments then
+			warn("SRX | ERROR RETRIEVING BAN HISTORY")
+		end
+		return nil
+	end
+
+	local firstEntry = pages:GetCurrentPage()[1]
+
+	if firstEntry == nil or not firstEntry.Ban then
+		return {Banned = false}
+	end
+
+	local info = {
+		Banned = true,
+		StartTime = firstEntry.StartTime,
+		Duration = tonumber(firstEntry.Duration) or -1,
+		DisplayReason = firstEntry.DisplayReason,
+		PrivateReason = firstEntry.PrivateReason,
+	}
+
+	if info.Duration ~= -1 then
+		local startDate = typeof(firstEntry.StartTime) == "string" and DateTime.fromIsoDate(firstEntry.StartTime) or nil
+		if startDate == nil then
+			if SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments then
+				warn("Invalid ISO 8601 format:", firstEntry.StartTime)
+			end
+			info.Banned = false
+		else
+			info.Banned = os.time() - startDate.UnixTimestamp < info.Duration
+		end
+	end
+
+	return info
+end
+
 module.IsPlayerBanned = function(userid:number)
 	if userid then
-
-		local function toUTC(isoString:string)
-			local year, month, day, hour, min, sec = isoString:match(
-				"^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)Z$"
-			)
-
-			if not (year and month and day and hour and min and sec) then
-				if SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments then
-					warn("Invalid ISO 8601 format:", isoString)
-				end
-				return nil
-			end
-
-			return os.time({
-				year = tonumber(year),
-				month = tonumber(month),
-				day = tonumber(day),
-				hour = tonumber(hour),
-				min = tonumber(min),
-				sec = tonumber(sec),
-			})
-		end
-
-
-		userid = tonumber(userid)
-		local success, pages = pcall(function()
-			return game.Players:GetBanHistoryAsync(userid)
-		end)
-
-		if not success or not pages then
-			if SETTINGS.EnableDebugComments  or SETTINGS.GeneralSettings.EnableDebugComments then
-				warn("SRX | ERROR RETRIEVING BAN HISTORY")
-			end
-			return nil
-		end
-
-		local currentPage = pages:GetCurrentPage()
-
-		local firstEntry = currentPage[1]
-
-		if firstEntry == nil or not firstEntry.Ban then return false end
-
-		local startTime = firstEntry.StartTime
-		local duration = firstEntry.Duration
-
-		if duration == -1 then return true end
-		local start_utc = toUTC(startTime)
-		local curr_utc = os.time(os.date("!*t"))
-		if start_utc == nil then return false end
-
-		if math.abs(curr_utc - start_utc) >= duration then
-			return false
-		else
-			return true
-		end		
+		local info = module.GetPlayerBanInfo(userid)
+		if info == nil then return nil end
+		return info.Banned
 	end
 	return false
 end
 
+-- duration is in days; nil, 0 or a negative number bans permanently
 module.BanPlayer = function(userid:number,reason:string,privateReason:string,duration:number,excludeAlts:boolean)
 	local succ,err = false,nil
 	if tonumber(tostring(userid)) then
@@ -1086,14 +1230,16 @@ module.BanPlayer = function(userid:number,reason:string,privateReason:string,dur
 		if typeof(excludeAlts) ~= 'boolean' then
 			excludeAlts = false
 		end
-		if duration == nil or tonumber(tostring(duration)) == nil then
+
+		local days = tonumber(tostring(duration))
+		if days == nil or days <= 0 then
 			duration = -1
 		else
-			duration *= 86400
+			duration = math.max(1,math.floor(days * 86400))
 		end
 
-		reason = tostring(reason)
-		privateReason = tostring(privateReason)
+		reason = string.sub(reason ~= nil and tostring(reason) or "No Reason",1,400)
+		privateReason = string.sub(privateReason ~= nil and tostring(privateReason) or "",1,1000)
 
 		local banConfig = {
 			UserIds = {tonumber(tostring(userid))},
@@ -1111,7 +1257,6 @@ module.BanPlayer = function(userid:number,reason:string,privateReason:string,dur
 	end
 	return succ,err
 end
-
 module.UnbanPlayer = function(userid:number)
 	local succ,err = false,nil
 	if tonumber(tostring(userid)) then
@@ -1145,15 +1290,12 @@ module.GetPlayerPlayTime = function(userid:number)
 	if tonumber(tostring(userid)) == nil then return 0 end
 	userid = tonumber(tostring(userid))
 	if not playerJoinTime[userid] then return 0 end
-	local pPTTime = playerJoinTime[userid]["PreviousTotalTime"]
-	local pJTime = playerJoinTime[userid]["JoinTime"]
+	local pPTTime = tonumber(playerJoinTime[userid]["PreviousTotalTime"]) or 0
+	local pJTime = tonumber(playerJoinTime[userid]["JoinTime"])
 
+	if pJTime == nil then return pPTTime end
 
-
-	if pPTTime == 0 or pPTTime == nil or pJTime == 0 or pJTime == nil then return 0 end
-
-	local res = (os.time() - pJTime) + pPTTime 
-	return res
+	return (os.time() - pJTime) + pPTTime
 end
 ----------------------------------------------------------------
 module.GetPlayerInformation = function(user)
@@ -1229,24 +1371,9 @@ module.GetPlayerInformation = function(user)
 				data.CanUsePanel = serverInfo["CanUsePanel"]
 				data.IsStaff = serverInfo["IsStaff"]
 			elseif saveRanks then
-				local savedRankData = serverUtil.GetDataFromDDS(tostring(data.UserID),RankDDS)
-				if savedRankData ~= nil then
-					if typeof(savedRankData) == "string" then
-						local decodeSuccess,decodedRankData = pcall(function()
-							return HTTPS:JSONDecode(savedRankData)
-						end)
-						if decodeSuccess then
-							savedRankData = decodedRankData
-						end
-					end
-
-					if typeof(savedRankData) == "table" then
-						data.RankName = savedRankData[1]
-						data.RankID = savedRankData[2]
-						data.RankColour = savedRankData[3]
-						data.CanUsePanel = savedRankData[4]
-						data.IsStaff = savedRankData[5]
-					end
+				local savedRankId = module.DecodeSavedRank(serverUtil.GetDataFromDDS(tostring(data.UserID),RankDDS))
+				if savedRankId ~= nil then
+					data.RankName,data.RankID,data.RankColour,data.CanUsePanel,data.IsStaff = serverUtil.FindRank(savedRankId)
 				end
 			end
 		end

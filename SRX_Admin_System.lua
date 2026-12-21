@@ -501,7 +501,29 @@ local adminSettings = require(script.SRXAdminSettings)
 local plrUtilities = require(utilities.PlayerUtilities)
 local serverUtilities = require(utilities.ServerUtilities)
 local webhookUtilities = require(utilities.WebhookUtilities)
+local webUtilities = require(utilities.WebUtilities)
 ----------------------------------------------------------------
+
+-- V1 was discontinued in V2 and is removed in V3: games still set to "v1" are moved onto the V2 panel
+local panelAssetNames = {
+	v2 = "SRXPanelUI_V2";
+	v3 = "SRXPanelUI_V3";
+}
+
+do
+	local panelSettings = adminSettings.PanelSettings
+	local configuredVersion = string.lower(tostring((typeof(panelSettings) == "table" and panelSettings.UIVersion) or adminSettings.UIVersion or "v3"))
+	if configuredVersion == "v1" then
+		warn("SRX ADMIN SYSTEM | The V1 panel was discontinued in V2 and has been removed in V3, so staff now get the V2 panel. Set PanelSettings.UIVersion to \"v2\" or \"v3\" to hide this message.")
+	elseif configuredVersion ~= "v2" and configuredVersion ~= "v3" then
+		warn("SRX ADMIN SYSTEM | PanelSettings.UIVersion \""..configuredVersion.."\" is not valid (use \"v2\" or \"v3\"); the V3 panel is used.")
+	end
+
+	local leftoverV1Panel = assets:FindFirstChild("SRXPanelUI")
+	if leftoverV1Panel then
+		leftoverV1Panel:Destroy()
+	end
+end
 
 
 local dev_consoleWebhookLink = adminSettings["WebhookSettings"]["DEV_CONSOLE"]["WebhookLink"]
@@ -603,45 +625,155 @@ MS:SubscribeAsync("SRX_RECEIVEREQUEST",function(req)
 end)
 ----------------------------------------------------------------
 
+----------------------------------------------------------------
+-- permission helpers
+
+local function canUsePanel(plr:Player):boolean
+	return plr:GetAttribute("SRX_CANUSEPANEL") == true
+end
+
+local function getRankId(plr:Player):number?
+	return tonumber(tostring(plr:GetAttribute("SRX_RANKID")))
+end
+
+local function canUseAI(plr:Player):boolean
+	local aiSettings = adminSettings["AI_Services"]
+	local rankId,minRank = getRankId(plr),tonumber(tostring(aiSettings and aiSettings.MinRank))
+	if rankId == nil or minRank == nil or aiSettings["Enabled"] ~= true then return false end
+	return rankId >= minRank
+end
+
+local function canViewHelpRequests(plr:Player):boolean
+	local helpCMDSettings = adminSettings.HelpCMDSettings or adminSettings.AdministrativeSettings.HelpCMDSettings
+	local rankId = getRankId(plr)
+	if helpCMDSettings == nil or not helpCMDSettings["Enabled"] or rankId == nil then return false end
+	return rankId >= (tonumber(tostring(helpCMDSettings["HandlerMinRank"])) or math.huge)
+end
+
+local function canUseCommandConsole(plr:Player):boolean
+	local ccsettings = adminSettings.CommandConsoleSettings or adminSettings.PanelSettings.CommandConsoleSettings
+	local rankId = getRankId(plr)
+	if ccsettings == nil or not ccsettings["Enabled"] or rankId == nil then return false end
+	return rankId >= (tonumber(tostring(ccsettings["MinRank"])) or math.huge)
+end
+
+local function canManageInfractions(plr:Player):boolean
+	local rankId = getRankId(plr)
+	local mir = tonumber(adminSettings.ManageInfractionRank or adminSettings.AdministrativeSettings.ManageInfractionRank) or math.huge
+	return rankId ~= nil and mir <= rankId
+end
+
+local function getPlayerTheme(plr:Player)
+	local themeID = plr:GetAttribute("SRX_THEME")
+	local themeInfo = serverUtilities.FindTheme(themeID)
+	if themeInfo == nil then return "",0 end
+	plr:SetAttribute("SRX_THEME",themeInfo.ThemeID)
+	local thTransparency = tonumber(tostring(themeInfo.ThemeTransparency)) or 0
+	thTransparency = math.min(math.max(thTransparency,0),1)
+	plr:SetAttribute("SRX_THEME_TRANSPARENCY",thTransparency)
+	return themeInfo.ThemeID,thTransparency
+end
+
+local function getThemeList()
+	local themes = {}
+	for themeName,themeInfo in pairs(adminSettings.ClientThemes or adminSettings.PanelSettings.ClientThemes or {}) do
+		if typeof(themeInfo) == "table" then
+			table.insert(themes,{
+				Name = tostring(themeName);
+				Id = tostring(themeInfo.ThemeID or "");
+				Transparency = math.min(math.max(tonumber(tostring(themeInfo.ThemeTransparency)) or 0,0),1);
+			})
+		end
+	end
+	table.sort(themes,function(a,b) return a.Name < b.Name end)
+	return themes
+end
+
+local function getUpdateLog()
+	local panelSettings = adminSettings.PanelSettings
+	if not panelSettings or not panelSettings.UpdateLog or not panelSettings.UpdateLog.Enabled then return nil end
+	return panelSettings.UpdateLog.Text
+end
+
+local function getCommandCooldown()
+	return adminSettings.CommandCooldown or adminSettings.CommandSettings.CommandCooldown
+end
+
+-- gives the player the panel for their version (replacing V1 leftovers or the other version) and opens it
+local function openAdminPanel(plr:Player,startClosed:boolean?)
+	local version = plrUtilities.GetPanelVersion(plr)
+	local wantedName = panelAssetNames[version]
+	local asset = assets:FindFirstChild(wantedName)
+	if asset == nil then
+		-- the chosen panel was removed from the assets, so use whichever one is left
+		for _,otherName in pairs(panelAssetNames) do
+			asset = assets:FindFirstChild(otherName)
+			if asset then
+				wantedName = otherName
+				break
+			end
+		end
+	end
+	if asset == nil then return end
+
+	local currPanel = plrUtilities.GetPanelGui(plr)
+	if currPanel and currPanel.Name ~= wantedName then
+		plrUtilities.DestroyPanelGuis(plr)
+		currPanel = nil
+	end
+
+	if currPanel == nil then
+		local newAdminPanel = asset:Clone()
+		newAdminPanel.Enabled = startClosed ~= true
+		newAdminPanel.Parent = plr.PlayerGui
+	else
+		PanelCSC_Event:FireClient(plr,"updatepanel")
+		currPanel.Enabled = startClosed ~= true
+	end
+end
+
+----------------------------------------------------------------
+
 CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5) -- param1 = action
 	if plr then
 		param1 = string.lower(tostring(param1))
+
+		if not serverUtilities.ConsumeRemoteBudget(plr,"CSC_Func",param1) then
+			return nil
+		end
 
 		if param1 == "chattagstatus" then
 			return adminSettings.ChatTags or adminSettings.DecorativeSettings.ChatTags
 		elseif param1 == "chatslashcmdstatus" then
 			return adminSettings.IncludeChatSlashCommands or adminSettings.CommandSettings.IncludeChatSlashCommands
 		elseif param1 == "getrankinfo" then
-			return plrUtilities.GetPlayerRankInfo(plr.Name,plr.UserId)
+			return plrUtilities.GetPlayerRankInfo(plr)
 		elseif param1 == "getadminversion" then
 			return script:GetAttribute("ADMIN_VERSION")
 		elseif param1 == "getserverid" then
-			local sType,sID,sOwner = webhookUtilities.getServerInfo()
+			local _,sID = webhookUtilities.getServerInfo()
 			return sID
 		elseif param1 == "canuseai" then
-			local minAIRankID = adminSettings["AI_Services"].MinRank
-
-			local rID,rName,rClr = plrUtilities.GetPlayerRankInfo(plr.Name,plr.UserId)
-
-			if tonumber(tostring(rID)) == nil or tonumber(tostring(minAIRankID)) == nil then return false end
-
-			if adminSettings["AI_Services"]["Enabled"] ~= true then return false end
-			return tonumber(tostring(rID)) >= tonumber(tostring(minAIRankID))
+			return canUseAI(plr)
 		elseif param1 == "getplayercmds" then
 			return serverUtilities.GetAllPlayerUsableCommands(plr)
 		elseif param1 == "getcmdinfo" and param2 then
 			return serverUtilities.GetCommandInformation(param2)
 
 		elseif param1 == "getplayerinfractions" and param2 then
+			if not canUsePanel(plr) then return nil end
+
 			param2 = tostring(param2)
 			local uid = tonumber(param2)
-			if tonumber(param2) == nil then
-				uid = game.Players:GetUserIdFromNameAsync(param2)
+			if uid == nil then
+				local succ,res = pcall(function()
+					return game.Players:GetUserIdFromNameAsync(param2)
+				end)
+				if not succ then return nil end
+				uid = res
 			end
 
-			local results = plrUtilities.GetPlayerInfractions(uid)
-
-			return results
+			return plrUtilities.GetPlayerInfractions(uid)
 
 		elseif param1 == "getcmdlogs" then
 			local cmdLogs = serverUtilities.GetCommandLogs(plr)
@@ -652,7 +784,7 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			return msgLogs
 
 		elseif param1 == "getcmdcooldown" then
-			return adminSettings.CommandCooldown or adminSettings.CommandSettings.CommandCooldown
+			return getCommandCooldown()
 
 		elseif param1 == "getairesponse" and param2 then
 			local result = serverUtilities.GetAIResponse(plr,param2)
@@ -661,30 +793,19 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			local result = serverUtilities.FilterMessage(plr,param2,true)
 			return result
 		elseif param1 == "getplayertheme" then
-			local themeID = plr:GetAttribute("SRX_THEME")
-			local themeInfo = serverUtilities.FindTheme(themeID)
-			if themeInfo == nil then return "",0 end
-			plr:SetAttribute("SRX_THEME",themeInfo.ThemeID)
-			local thTransparency = themeInfo.ThemeTransparency
-			if tonumber(tostring(thTransparency)) == nil then thTransparency = 0 end
-			thTransparency = math.min(math.max(thTransparency,0),1)
-			plr:SetAttribute("SRX_THEME_TRANSPARENCY",thTransparency)
-			return themeInfo.ThemeID,thTransparency
+			return getPlayerTheme(plr)
 		elseif param1 == "getplayerprefix" then
 			return plr:GetAttribute("SRX_PREFIX")
 		elseif param1 == "getallthemes" then
 			local themes = adminSettings.ClientThemes or adminSettings.PanelSettings.ClientThemes
 			return themes
 		elseif param1 == "canviewhelpreq" then
-			local rID,rName,rClr = plrUtilities.GetPlayerRankInfo(plr.Name,plr.UserId)
-			local helpCMDSettings = adminSettings.HelpCMDSettings or adminSettings.AdministrativeSettings.HelpCMDSettings
-			return helpCMDSettings ~= nil and helpCMDSettings["Enabled"] and tonumber(tostring(rID)) >= tonumber(tostring(helpCMDSettings["HandlerMinRank"]))
+			return canViewHelpRequests(plr)
 		elseif param1 == "getallhelprequests" then
+			if not canViewHelpRequests(plr) then return {} end
 			return plrUtilities.GetAllHelpRequests()
 		elseif param1 == "canusecommandconsole" then
-			local rID,rName,rClr = plrUtilities.GetPlayerRankInfo(plr.Name,plr.UserId)
-			local ccsettings = adminSettings.CommandConsoleSettings or adminSettings.PanelSettings.CommandConsoleSettings
-			return ccsettings ~= nil and ccsettings["Enabled"] and tonumber(tostring(rID)) >= tonumber(tostring(ccsettings["MinRank"]))
+			return canUseCommandConsole(plr)
 		elseif param1 == "helpticketstatus" then
 			local helpTicketSettings = adminSettings.HelpTickets or adminSettings.AdministrativeSettings.HelpTickets
 			return helpTicketSettings ~= nil and helpTicketSettings["Enabled"]
@@ -701,59 +822,79 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			end
 			return "rbxassetid://0"
 		elseif param1 == "getplayerinfo" and param2 then
+			if not canUsePanel(plr) then return nil end
 			return plrUtilities.GetPlayerInformation(param2)
 		elseif param1 == "getsysaccesstype" then
 			if adminSettings.SystemAccessType then return adminSettings.SystemAccessType elseif adminSettings.PanelSettings then return adminSettings.PanelSettings.SystemAccessType else return nil end
 		elseif param1 == "getupdatelog" then
-			if not adminSettings.PanelSettings then return nil end
-			if not adminSettings.PanelSettings.UpdateLog then return nil end
-			if not adminSettings.PanelSettings.UpdateLog.Enabled then return nil end
-			return adminSettings.PanelSettings.UpdateLog.Text
+			return getUpdateLog()
 		elseif param1 == "getmostusedcmds" and tonumber(tostring(param2)) then
 
-			local res = plrUtilities.GetMostUsedCommands(plr,tonumber(tostring(param2)))
+			local res = plrUtilities.GetMostUsedCommands(plr,math.clamp(tonumber(tostring(param2)) or 5,1,25))
 			return res
 		elseif param1 == "getserveruptime" then
 			return serverUtilities.GetServerTime()
 		elseif param1 == "canmanageinfractions" then
-			local rID,rName,rClr = plrUtilities.GetPlayerRankInfo(plr.Name,plr.UserId)
-			local mir = adminSettings.ManageInfractionRank or adminSettings.AdministrativeSettings.ManageInfractionRank or math.huge
-			return mir <= rID
+			return canManageInfractions(plr)
+		elseif param1 == "getpanelconfig" then
+			if not canUsePanel(plr) then return nil end
+
+			local rID,rName,rClr,canPanel,isStaff = plrUtilities.GetPlayerRankInfo(plr)
+			local themeId,themeTransparency = getPlayerTheme(plr)
+			local _,serverId = webhookUtilities.getServerInfo()
+
+			return {
+				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.0.0");
+				ServerId = serverId;
+				Rank = {Id = rID, Name = rName, Colour = rClr, CanUsePanel = canPanel == true, IsStaff = isStaff == true};
+				Permissions = {
+					AI = canUseAI(plr);
+					HelpRequests = canViewHelpRequests(plr);
+					CommandConsole = canUseCommandConsole(plr);
+					ManageInfractions = canManageInfractions(plr);
+				};
+				Theme = {Id = themeId, Transparency = themeTransparency};
+				Themes = getThemeList();
+				Prefix = plr:GetAttribute("SRX_PREFIX") or adminSettings.Prefix;
+				CommandCooldown = getCommandCooldown();
+				UpdateLog = getUpdateLog();
+				UIVersion = plrUtilities.GetPanelVersion(plr);
+				AllowUIChoice = plrUtilities.AllowsPanelVersionChoice();
+				Web = webUtilities.GetStatus();
+			}
+		elseif param1 == "getcommands" then
+			if not canUsePanel(plr) then return nil end
+			return serverUtilities.GetCommandCatalog(plr)
 		end
 	end
+	return nil
 end
 
 CSC_Event.OnServerEvent:Connect(function(plr:Player,param1,param2,param3,param4,param5)
 	if plr then
 		param1 = string.lower(tostring(param1))
 
+		if not serverUtilities.ConsumeRemoteBudget(plr,"CSC_Event",param1) then
+			return
+		end
+
 		if param1 == "getadminpanel" then
-
-			local rID,rName,rClr = plrUtilities.GetPlayerRankInfo(plr.Name,plr.UserId)
-
-			if rID and rName then
-				local tbl = adminSettings["Ranks"][rName]
-				if tbl then
-					if tbl["CanUsePanel"] then
-						local uiVersion = string.lower(adminSettings.PanelSettings.UIVersion) or "v2"
-						local currPanel = plr.PlayerGui:FindFirstChild("SRXPanelUI") or plr.PlayerGui:FindFirstChild("SRXPanelUI_V2")
-						local targUI =  uiVersion == "v1" and assets:WaitForChild("SRXPanelUI") or assets:WaitForChild("SRXPanelUI_V2")
-						if currPanel == nil then
-							local adminPanel = targUI
-							local newAdminPanel = adminPanel:Clone()
-							newAdminPanel.Parent = plr.PlayerGui
-							newAdminPanel.Enabled = true
-						else
-							PanelCSC_Event:FireClient(plr,"updatepanel")
-							currPanel.Enabled = true
-						end
-					end
-				end
+			if canUsePanel(plr) then
+				openAdminPanel(plr)
 			end
 		elseif param1 == "closeadminpanel" then
-			local currPanel = plr.PlayerGui:FindFirstChild("SRXPanelUI") or plr.PlayerGui:FindFirstChild("SRXPanelUI_V2")
+			local currPanel = plrUtilities.GetPanelGui(plr)
 			if currPanel then
 				currPanel.Enabled = false
+			end
+		elseif param1 == "setuiversion" and param2 then
+			local version = string.lower(tostring(param2))
+			if canUsePanel(plr) and plrUtilities.AllowsPanelVersionChoice() and panelAssetNames[version] ~= nil then
+				plrUtilities.SetPlayerUIVersion(plr,version)
+				local currPanel = plrUtilities.GetPanelGui(plr)
+				if currPanel and currPanel.Name ~= panelAssetNames[version] then
+					openAdminPanel(plr,not currPanel.Enabled)
+				end
 			end
 		elseif param1 == "cmdactivation" and param2  then
 			task.defer(function()
@@ -763,7 +904,9 @@ CSC_Event.OnServerEvent:Connect(function(plr:Player,param1,param2,param3,param4,
 			local uid = tonumber(tostring(param2))
 
 			if uid then
-				plrUtilities.RemovePlayerInfraction(uid,tostring(param3),plr)
+				task.defer(function()
+					plrUtilities.RemovePlayerInfraction(uid,tostring(param3),plr)
+				end)
 			end
 		elseif param1 == "changeprefix" and param2 then
 			task.defer(function()
@@ -774,9 +917,11 @@ CSC_Event.OnServerEvent:Connect(function(plr:Player,param1,param2,param3,param4,
 				plrUtilities.SetPlayerTheme(plr,tostring(param2))
 			end)
 		elseif param1 == "handlehelpreq" and param2 then
-			task.defer(function()
-				plrUtilities.HandlePlayerHelpRequest(plr,param2)
-			end)
+			if typeof(param2) == "Instance" and param2:IsA("Player") then
+				task.defer(function()
+					plrUtilities.HandlePlayerHelpRequest(plr,param2)
+				end)
+			end
 		elseif param1 == "givehelpticketui" then
 			local helpTicketSettings = adminSettings.HelpTickets or adminSettings.AdministrativeSettings.HelpTickets
 			if helpTicketSettings ~= nil and helpTicketSettings["Enabled"] then
@@ -797,6 +942,8 @@ CSC_Event.OnServerEvent:Connect(function(plr:Player,param1,param2,param3,param4,
 			local ticketUI = plr.PlayerGui:FindFirstChild("SRX_HelpTicket")
 			if ticketUI then ticketUI.Enabled = false end
 		elseif param1 == "switch_servers" and param2 and param3 then
+			if not canUsePanel(plr) then return end
+
 			local targetUserId = tonumber(tostring(param2))
 			local targetServerId = tostring(param3)
 
@@ -812,7 +959,6 @@ CSC_Event.OnServerEvent:Connect(function(plr:Player,param1,param2,param3,param4,
 
 	end
 end)
-
 SSC_Func.OnInvoke = function(action,param1,param2,param3,param4,param5)
 	action = string.lower(tostring(action))
 	if action == "getplayer" then
@@ -837,7 +983,6 @@ SSC_Event.Event:Connect(function(action,param1,param2,param3,param4,param5)
 		task.spawn(plrUtilities.UpdatePlayerCommandUse,param1,param2)
 	elseif action == "createhelpreq" and param1 then
 		task.spawn(plrUtilities.CreatePlayerHelpRequest,param1)
-		plrUtilities.CreatePlayerHelpRequest(param1)
 	elseif action == "createreq" and param1 then
 		local reqID = param1["RequestID"]
 		local actionID = param1["ActionID"]
@@ -881,15 +1026,16 @@ for _,v in pairs(game.Players:GetChildren()) do
 	task.spawn(plrUtilities.SetupPlayer,v)
 end
 
-game:BindToClose(function()
-	local savePromises = {}
+task.spawn(webUtilities.Start)
 
+game:BindToClose(function()
 	for _,plr in pairs(game.Players:GetPlayers()) do
-		table.insert(savePromises, task.spawn(function()
+		task.spawn(function()
 			plrUtilities.PlayerLeft(plr)
-		end))
+		end)
 	end
 
+	task.spawn(webUtilities.Shutdown)
 
 	if not RunService:IsStudio() then
 		task.wait(5)

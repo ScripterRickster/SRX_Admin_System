@@ -41,6 +41,7 @@ end
 local toolLocations = SETTINGS["ToolLocations"] or SETTINGS.GeneralSettings.ToolLocations
 ----------------------------------------------------------------
 local cmdLogs = {}
+local MAX_LOG_ENTRIES = 500 -- command / chat logs kept in memory per server
 
 ----------------------------------------------------------------
 local ticketCooldownTracker = {}
@@ -138,7 +139,7 @@ end
 ----------------------------------------------------------------
 
 module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boolean)
-	if plr and params then
+	if plr and typeof(params) == "table" then
 
 		local cmd,cmd_Module = nil,nil
 
@@ -149,7 +150,7 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 
 		if fromPanel ~= true then
 			local totalParams = #params
-			if totalParams == 0 then return end
+			if totalParams == 0 or typeof(params[1]) ~= "string" then return end
 
 			local s_idx = 2
 
@@ -163,48 +164,38 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 			if cmd_Module then
 
 				local c_cmd = require(cmd_Module)
-				local c_params = c_cmd.Parameters
+				local orderedParams = module.GetOrderedParameters(c_cmd)
 
-				local function countParameters()
-					local counter = 0
-					for _,v in pairs(c_params) do
-						counter += 1
+				local args = {}
+				for i = 2,totalParams do
+					if params[i] ~= nil and params[i] ~= "" then
+						table.insert(args,tostring(params[i]))
 					end
-					return counter
-				end
-				if c_params ~= nil and countParameters() > 0 then
-					local ct,lastParam = 2,nil
-					for par,k in pairs(c_params) do
-
-						if string.lower(tostring(k["Class"]))  == "user" and string.lower(tostring(params[ct])) == "all" then
-							applyToAllUsers = true
-
-							table.insert(userParams,par)
-						end
-
-						if string.lower(tostring(k["Class"]))  == "user" and params[ct] == nil and not applyToAllUsers then
-							params[ct] = plr
-						end
-
-
-						newParameters[par] = params[ct]
-						lastParam = par
-
-						ct += 1
-					end
-
-					local endString = params[ct-1]
-
-					for ms=ct,totalParams do
-						endString = endString.." "..tostring(params[ms])
-					end
-
-					newParameters[lastParam] = endString
 				end
 
+				-- arguments fill the parameters in LayoutOrder; the last text parameter takes the rest of the message
+				for idx,entry in ipairs(orderedParams) do
+					local par,k = entry.Name,entry.Info
+					local isUserParam = string.lower(tostring(k["Class"])) == "user"
+					local value = args[idx]
+
+					if idx == #orderedParams and not isUserParam and #args > idx then
+						value = table.concat(args," ",idx)
+					end
+
+					if isUserParam and value ~= nil and string.lower(value) == "all" then
+						applyToAllUsers = true
+						table.insert(userParams,par)
+					elseif isUserParam and value == nil and not applyToAllUsers then
+						value = plr
+					end
+
+					newParameters[par] = value
+				end
 			end
 		else
 			cmd = params["D_CMD"]
+			if typeof(cmd) ~= "string" then return end
 
 			cmd_Module = module.FindCommand(cmd)
 
@@ -212,13 +203,19 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 			if cmd_Module then
 
 				local c_cmd = require(cmd_Module)
-				local c_params = c_cmd.Parameters
+				local c_params = c_cmd.Parameters or {}
 
 				for par,k in pairs(c_params) do
-					newParameters[par] = params[par]
+					local value = params[par]
+					if typeof(value) == "number" then
+						value = tostring(value)
+					elseif typeof(value) ~= "string" or value == "" then
+						value = nil
+					end
+					newParameters[par] = value
 
 
-					if string.lower(tostring(k["Class"]))  == "user" and string.lower(tostring(params[par])) == "all" then
+					if string.lower(tostring(k["Class"]))  == "user" and string.lower(tostring(value)) == "all" then
 						applyToAllUsers = true
 
 						table.insert(userParams,par)
@@ -310,8 +307,9 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 				if cmdSuccess == true then
 					CSC_Event:FireClient(plr,"NOTIFICATION","COMMAND STATUS","SUCCESS")
 					if c_cmd.SendLog then
-						table.insert(cmdLogs,{plr.UserId,os.time(os.date("!*t")),cmd})
-						PanelCSC_Event:FireAllClients("newcmdlog",{plr.UserId,os.time(os.date("!*t")),cmd})
+						local logEntry = {plr.UserId,os.time(),cmd_Module.Name}
+						module.AddLogEntry(cmdLogs,logEntry)
+						module.FireToPanelUsers("newcmdlog",logEntry)
 					end
 					SSC_Event:Fire("updateplrcmdcount",plr,cmd_Module.Name)
 				else
@@ -404,22 +402,57 @@ module.FindCommand = function(cmd)
 
 	if allCMDS[cmd] ~= nil then return allCMDS[cmd] end
 
+	-- exact aliases win over partial names; a partial name only counts when it matches a single command
+	local prefixMatch,prefixMatches = nil,0
 	for n,c in pairs(allCMDS) do
 		local tempC = require(c)
-		if string.match(n,cmd,1) then
-			if tempC.ExecutableCommand ~= false then
-				return c
-			end
-		elseif tempC.Aliases ~= nil then
-			if table.find(tempC.Aliases,cmd) ~= nil then
-				if tempC.ExecutableCommand ~= false then
-					return c
+		if tempC.ExecutableCommand ~= false then
+			if typeof(tempC.Aliases) == "table" then
+				for _,alias in ipairs(tempC.Aliases) do
+					if string.lower(tostring(alias)) == cmd then
+						return c
+					end
 				end
+			end
+			if string.sub(n,1,string.len(cmd)) == cmd then
+				prefixMatch = c
+				prefixMatches += 1
 			end
 		end
 	end
 
+	if prefixMatches == 1 then
+		return prefixMatch
+	end
+
 	return nil
+end
+
+module.GetOrderedParameters = function(cmdInfo)
+	local ordered = {}
+	if typeof(cmdInfo) ~= "table" or typeof(cmdInfo.Parameters) ~= "table" then return ordered end
+
+	for name,info in pairs(cmdInfo.Parameters) do
+		if typeof(info) == "table" then
+			table.insert(ordered,{Name = name, Info = info})
+		end
+	end
+
+	-- LayoutOrder first, then user parameters, then alphabetical so chat arguments always map the same way
+	table.sort(ordered,function(a,b)
+		local la,lb = tonumber(a.Info.LayoutOrder),tonumber(b.Info.LayoutOrder)
+		if la ~= lb then
+			if la == nil then return false end
+			if lb == nil then return true end
+			return la < lb
+		end
+		local ua = string.lower(tostring(a.Info.Class)) == "user"
+		local ub = string.lower(tostring(b.Info.Class)) == "user"
+		if ua ~= ub then return ua end
+		return tostring(a.Name) < tostring(b.Name)
+	end)
+
+	return ordered
 end
 
 module.GetCommandInformation = function(cmd)
@@ -452,10 +485,11 @@ module.PlayerCanUseCommand = function(plr:Player,cmd)
 	if typeof(cmd) == 'string' then
 		local res = module.FindCommand(cmd)
 		if res then cmdInfo = require(res) end
-	elseif cmd:IsA("ModuleScript") then
+	elseif typeof(cmd) == "Instance" and cmd:IsA("ModuleScript") then
 		cmdInfo = require(cmd)
 	end
 
+	if cmdInfo == nil or rankId == nil then return false end
 
 	if cmdInfo.ExecutableCommand ~= false and cmdInfo.ExecutionLevel ~= nil then
 		if cmdInfo.LockToRank then
@@ -482,6 +516,47 @@ module.GetAllPlayerUsableCommands = function(plr:Player)
 		end
 	end
 	return p_cmds
+end
+
+-- everything a panel needs to list and run the player's commands, in one request
+module.GetCommandCatalog = function(plr:Player)
+	local catalog = {}
+	if plr == nil then return catalog end
+
+	for _,cmdModule in pairs(allCMDS) do
+		if module.PlayerCanUseCommand(plr,cmdModule) then
+			local info = require(cmdModule)
+
+			local parameters = {}
+			for _,entry in ipairs(module.GetOrderedParameters(info)) do
+				table.insert(parameters,{
+					Name = entry.Name;
+					Description = entry.Info.Description;
+					Required = entry.Info.Required == true;
+					Class = entry.Info.Class;
+					LayoutOrder = entry.Info.LayoutOrder;
+				})
+			end
+
+			local aliases = {}
+			if typeof(info.Aliases) == "table" then
+				for _,alias in ipairs(info.Aliases) do
+					table.insert(aliases,tostring(alias))
+				end
+			end
+
+			table.insert(catalog,{
+				Name = cmdModule.Name;
+				Description = info.CommandDescription or "";
+				CrossServer = info.CrossServerUse == true;
+				Aliases = aliases;
+				Parameters = parameters;
+			})
+		end
+	end
+
+	table.sort(catalog,function(a,b) return a.Name < b.Name end)
+	return catalog
 end
 
 ----------------------------------------------------------------
@@ -550,8 +625,9 @@ module.FindRank = function(rank_id,rank_name)
 end
 -----------------------------------------------------------------------------------
 
+-- returns the stored value (nil when the key is empty) and whether the read itself succeeded
 module.GetDataFromDDS = function(key,datastore:DataStore)
-	local attempt_limit,current_tries,result = 3,0,nil
+	local attempt_limit,current_tries,result,succeeded = 3,0,nil,false
 	repeat
 		local succ,res = pcall(function()
 			return datastore:GetAsync(key)
@@ -564,17 +640,39 @@ module.GetDataFromDDS = function(key,datastore:DataStore)
 
 		else
 			result = res
+			succeeded = true
 			break
 		end
 		current_tries += 1
-		task.wait()
+		task.wait(1)
 	until current_tries == attempt_limit
-	if result == nil then
+	if not succeeded then
 		if SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments then
 			warn("FAILED TO RETRIEVE KEY: "..tostring(key).." FROM THE DATASTORE: "..tostring(datastore))
 		end
 	end
-	return result
+	return result,succeeded
+end
+
+-- atomic read-modify-write; transform(oldValue) returns the new value, or nil to leave the entry unchanged
+module.UpdateDataInDDS = function(key,datastore:DataStore,transform:(any) -> any)
+	local attempt_limit,current_tries = 3,0
+	repeat
+		local succ,res = pcall(function()
+			return datastore:UpdateAsync(key,transform)
+		end)
+
+		if succ then
+			return res,true
+		end
+
+		if SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments then
+			warn("FAILED TO UPDATE DATA FOR THE KEY: "..tostring(key).." IN: "..tostring(datastore).." | "..tostring(res))
+		end
+		current_tries += 1
+		task.wait(1)
+	until current_tries == attempt_limit
+	return nil,false
 end
 
 module.SaveDataToDDS = function(key,datastore:DataStore,data)
@@ -614,14 +712,14 @@ module.GetAIResponse = function(plr:Player,prompt:string)
 	if plr:GetAttribute("SRX_RANKID") < SETTINGS["AI_Services"]["MinRank"] then return nil end
 
 
-	local headers: headers = {
+	local headers = {
 		["Content-Type"] = "application/json",
 		["Authorization"] = `Bearer {OpenCloudAPI_Key}`
 	}
 
 
 
-	local body: body = {
+	local body = {
 		["model"] = tostring(AI_Model),
 		["messages"] = {
 			{["role"] = "user", ["content"] = prompt}
@@ -721,8 +819,151 @@ module.GetCommandLogs = function(plr:Player)
 	end
 end
 
+module.AddLogEntry = function(logList:{any},entry)
+	table.insert(logList,entry)
+	while #logList > MAX_LOG_ENTRIES do
+		table.remove(logList,1)
+	end
+end
+
+-- logs and other staff-only panel updates are only sent to players who can open the panel
+module.FireToPanelUsers = function(action:string,...)
+	for _,p in ipairs(game.Players:GetPlayers()) do
+		if p:GetAttribute("SRX_CANUSEPANEL") then
+			PanelCSC_Event:FireClient(p,action,...)
+		end
+	end
+end
+
 ----------------------------------------------------------------
-function isUserOnHelpTicketCooldown(plr:Player)
+-- remote rate limiting
+
+local remoteBudgets = {} -- [userId] = { [remoteName] = { Tokens = number, Updated = os.clock() } }
+local spamIncidents = {} -- [userId] = the burst of dropped requests currently being tracked
+local spamIncidentListeners = {}
+
+local function getRemoteLimitSettings()
+	local security = SETTINGS.SecuritySettings
+	local limits = typeof(security) == "table" and security.RemoteRateLimits or nil
+	if typeof(limits) ~= "table" then limits = {} end
+
+	return {
+		Enabled = limits.Enabled ~= false,
+		FunctionCalls = math.max(tonumber(limits.FunctionCalls) or 120,1),
+		EventCalls = math.max(tonumber(limits.EventCalls) or 40,1),
+		Window = math.max(tonumber(limits.Window) or 10,1),
+		KickThreshold = math.max(tonumber(limits.KickThreshold) or 0,0),
+	}
+end
+
+local function reportSpamIncident(userId:number,incident)
+	if spamIncidents[userId] == incident then
+		spamIncidents[userId] = nil
+	end
+	for _,listener in ipairs(spamIncidentListeners) do
+		task.spawn(listener,incident)
+	end
+end
+
+-- listener(incident) is called once per burst with { userId, username, remote, action, count, windowSeconds, firstAt, lastAt, kicked }
+module.AddSpamIncidentListener = function(listener:(any) -> ())
+	table.insert(spamIncidentListeners,listener)
+end
+
+-- returns false when the player has used up their request budget for this remote (the request should be dropped)
+module.ConsumeRemoteBudget = function(plr:Player,remoteName:string,action:any):boolean
+	local limits = getRemoteLimitSettings()
+	if not limits.Enabled or plr == nil then return true end
+
+	local capacity = remoteName == "CSC_Event" and limits.EventCalls or limits.FunctionCalls
+	local now = os.clock()
+
+	local budgets = remoteBudgets[plr.UserId]
+	if budgets == nil then
+		budgets = {}
+		remoteBudgets[plr.UserId] = budgets
+	end
+
+	local budget = budgets[remoteName]
+	if budget == nil then
+		budget = {Tokens = capacity, Updated = now}
+		budgets[remoteName] = budget
+	end
+
+	budget.Tokens = math.min(capacity,budget.Tokens + (now - budget.Updated) * (capacity / limits.Window))
+	budget.Updated = now
+
+	if budget.Tokens >= 1 then
+		budget.Tokens -= 1
+		return true
+	end
+
+	local unixNow = os.time()
+	local incident = spamIncidents[plr.UserId]
+	if incident == nil then
+		incident = {
+			userId = plr.UserId;
+			username = plr.Name;
+			remote = remoteName;
+			action = string.sub(string.lower(tostring(action)),1,40);
+			count = 0;
+			windowSeconds = limits.Window;
+			firstAt = unixNow;
+			lastAt = unixNow;
+			kicked = false;
+			lastClock = now;
+		}
+		spamIncidents[plr.UserId] = incident
+	end
+
+	incident.count += 1
+	incident.lastAt = unixNow
+	incident.lastClock = now
+
+	if limits.KickThreshold > 0 and incident.count >= limits.KickThreshold and not incident.kicked then
+		incident.kicked = true
+		task.defer(function()
+			plr:Kick("You were removed from the server for sending too many requests.")
+		end)
+	end
+
+	return false
+end
+
+module.ClearRemoteBudget = function(plr:Player)
+	if plr == nil then return end
+	remoteBudgets[plr.UserId] = nil
+	local incident = spamIncidents[plr.UserId]
+	if incident then
+		reportSpamIncident(plr.UserId,incident)
+	end
+end
+
+-- a burst is reported once it has been quiet for 10 seconds, or every minute while it keeps going
+task.spawn(function()
+	while true do
+		task.wait(5)
+		local now,unixNow = os.clock(),os.time()
+		for userId,incident in pairs(spamIncidents) do
+			if now - incident.lastClock >= 10 or unixNow - incident.firstAt >= 60 then
+				reportSpamIncident(userId,incident)
+			end
+		end
+	end
+end)
+
+module.AddSpamIncidentListener(function(incident)
+	local security = SETTINGS.SecuritySettings
+	if typeof(security) == "table" and security.ReportSpam == false then return end
+
+	local webhookSettings = SETTINGS.WebhookSettings and SETTINGS.WebhookSettings.SECURITY_LOGS
+	if typeof(webhookSettings) == "table" and webhookSettings.Enabled then
+		webhookUtilities.SendLog(webhookSettings.WebhookLink,webhookUtilities.FormatSpamIncidentWebhook(incident))
+	end
+end)
+
+----------------------------------------------------------------
+local function isUserOnHelpTicketCooldown(plr:Player)
 	if plr == nil then return true end
 	return ticketCooldownTracker[plr.UserId] == true
 end
@@ -730,15 +971,18 @@ module.SubmitHelpTicket = function(plr:Player,target:string,reason:string,eviden
 	local helpTicketSettings = SETTINGS.HelpTickets or SETTINGS.AdministrativeSettings.HelpTickets
 	if helpTicketSettings ~= nil and helpTicketSettings.Enabled and isUserOnHelpTicketCooldown(plr) == false then
 		if plr and target then
-			if notes == nil or notes == "" then
-				notes = "N/A"
+			local function cleanText(value)
+				if value == nil or (typeof(value) ~= "string" and typeof(value) ~= "number") or tostring(value) == "" then
+					return "N/A"
+				end
+				return string.sub(tostring(value),1,1000)
 			end
 
-			if evidence == nil or evidence == "" then
-				evidence = "N/A"
-			end
+			reason = cleanText(reason)
+			evidence = cleanText(evidence)
+			notes = cleanText(notes)
 
-			target = tostring(target)
+			target = string.sub(tostring(target),1,50)
 
 			local succ,uid = pcall(function()
 				return game.Players:GetUserIdFromNameAsync(target)

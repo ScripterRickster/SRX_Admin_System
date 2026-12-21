@@ -19,58 +19,77 @@ local module = {}
 local HTTP = game:GetService("HttpService")
 local MPS = game:GetService("MarketplaceService")
 local GS = game:GetService("GroupService")
+local RunService = game:GetService("RunService")
 ----------------------------------------------------------------
 local serverID = game.JobId
 if game.PrivateServerId ~= "" then
 	serverID = game.PrivateServerId
 end
 
-if game:GetService("RunService"):IsStudio() then
+if RunService:IsStudio() then
 	serverID = "STUDIO SERVER | NO SERVER ID IS AVAILABLE"
 end
 
 local serverType = "REGULAR"
-local serverOwner = game.CreatorId
-
-if game.CreatorType == Enum.CreatorType.Group then
-	pcall(function()
-		local tempG = GS:GetGroupInfoAsync(serverOwner)
-		if tempG then
-			serverOwner = tempG.Owner.Id
-		end
-	end)
-end
-
 if game.PrivateServerId ~= "" then
 	serverType = "VIP"
+end
+
+-- the user that owns the experience: its creator, or the owner of the group that owns it
+local gameOwnerId = 0
+local ownerGroupName = nil
+
+if game.CreatorType == Enum.CreatorType.Group then
+	local succ,groupInfo = pcall(function()
+		return GS:GetGroupInfoAsync(game.CreatorId)
+	end)
+	if succ and groupInfo then
+		ownerGroupName = groupInfo.Name
+		if groupInfo.Owner then
+			gameOwnerId = tonumber(groupInfo.Owner.Id) or 0
+		end
+	end
+else
+	gameOwnerId = tonumber(game.CreatorId) or 0
+end
+
+if gameOwnerId == 0 and game.PlaceId ~= 0 and game.CreatorType ~= Enum.CreatorType.Group then
+	local succ,placeInfo = pcall(function()
+		return MPS:GetProductInfoAsync(game.PlaceId,Enum.InfoType.Asset)
+	end)
+	if succ and placeInfo and placeInfo.Creator then
+		gameOwnerId = tonumber(placeInfo.Creator.CreatorTargetId) or 0
+	end
+end
+
+-- in private servers the "server owner" is the private server's owner
+local serverOwner = gameOwnerId
+if game.PrivateServerId ~= "" and game.PrivateServerOwnerId ~= 0 then
 	serverOwner = game.PrivateServerOwnerId
 end
 
-if serverOwner == "0" or serverOwner == nil or serverOwner == 0 or serverOwner == "" then
-	local gInfo = MPS:GetProductInfoAsync(game.PlaceId,Enum.InfoType.Asset)
-	
-	serverOwner = gInfo.Creator.CreatorTargetId
-	
+local sOwner = "UNKNOWN SERVER OWNER"
+
+if game.CreatorType == Enum.CreatorType.Group and ownerGroupName ~= nil then
+	sOwner = "["..ownerGroupName.."](https://www.roblox.com/groups/"..game.CreatorId..")"
+elseif serverOwner ~= 0 then
+	local succ,ownerName = pcall(function()
+		return game.Players:GetNameFromUserIdAsync(serverOwner)
+	end)
+	if succ and ownerName then
+		sOwner = "["..ownerName.."](https://www.roblox.com/users/"..serverOwner.."/profile)"
+	end
 end
 
+if sOwner == "UNKNOWN SERVER OWNER" and (SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments) then
+	warn("SRX ADMIN SYSTEM  | FAILED TO GET CREATOR ID","SRX ADMIN SYSTEM || YOUR ADMIN SYSTEM MAY EXPERIENCE SOME ISSUES DUE TO ROBLOX NOT PROPERLY RETURNING THE CORRECT CREATOR ID")
+end
 
-
-local sOwner = "UNKNOWN"
-
-if sOwner ~= 0 then
-	if game.CreatorType == Enum.CreatorType.Group then
-		sOwner = "["..game:GetService("GroupService"):GetGroupInfoAsync(game.CreatorId).Name.."](https://www.roblox.com/groups/"..game.CreatorId..")"
-	else
-		if serverOwner ~= nil and serverOwner ~= "" and serverOwner ~= "0" and serverOwner ~= 0 then
-			sOwner = "["..game.Players:GetNameFromUserIdAsync(serverOwner).."](https://www.roblox.com/users/"..serverOwner.."/profile)"
-		else
-			if SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments then
-				warn("SRX ADMIN SYSTEM  | FAILED TO GET CREATOR ID","SRX ADMIN SYSTEM || YOUR ADMIN SYSTEM MAY EXPERIENCE SOME ISSUES DUE TO ROBLOX NOT PROPERLY RETURNING THE CORRECT CREATOR ID")
-			end
-			sOwner = "UNKNOWN SERVER OWNER"
-		end
-
-	end
+local experienceName = "UNKNOWN EXPERIENCE"
+if game.PlaceId ~= 0 then
+	pcall(function()
+		experienceName = MPS:GetProductInfoAsync(game.PlaceId,Enum.InfoType.Asset).Name
+	end)
 end
 
 
@@ -78,8 +97,16 @@ module.getServerInfo = function()
 	return serverType,serverID,sOwner,serverOwner
 end
 
+module.getGameOwnerId = function()
+	return gameOwnerId
+end
+
+module.getExperienceName = function()
+	return experienceName
+end
+
 module.getServerLink = function()
-	return tostring(serverID)..'\n[Join This Server](https://www.roblox.com/games/start?placeId='..tostring(game.PlaceId)..'%&launchData='..tostring(serverID)..')'
+	return tostring(serverID)..'\n[Join This Server](https://www.roblox.com/games/start?placeId='..tostring(game.PlaceId)..'&gameInstanceId='..tostring(game.JobId)..')'
 end
 
 module.getTimeStampForDiscordEmbeds = function()
@@ -99,12 +126,20 @@ local join_logEmbedColour = SETTINGS["WebhookSettings"]["JOIN_LOGS"]["EmbedColou
 local chat_logEmbedColour = SETTINGS["WebhookSettings"]["CHAT_LOGS"]["EmbedColour"]
 local helpTicketEmbedColour = SETTINGS["WebhookSettings"]["HELP_TICKET_LOGS"]["EmbedColour"]
 
+-- SECURITY_LOGS was added in v3, so settings files from older versions may not have it
+local securityLogSettings = SETTINGS["WebhookSettings"]["SECURITY_LOGS"]
+local securityEmbedColour = Color3.fromRGB(255,77,79)
+if typeof(securityLogSettings) == "table" and typeof(securityLogSettings.EmbedColour) == "Color3" then
+	securityEmbedColour = securityLogSettings.EmbedColour
+end
+
 ----------------------------------------------------------------
 module.FormatWebhookMentionableIDs = function(webhookClass)
 	local res = ""
-	if SETTINGS["WebhookSettings"][webhookClass] ~= nil  then
-		local roleIds = SETTINGS["WebhookSettings"][webhookClass]["Mentionable_Ids"]["Roles"]
-		local userIds = SETTINGS["WebhookSettings"][webhookClass]["Mentionable_Ids"]["Users"]
+	local webhookSettings = SETTINGS["WebhookSettings"][webhookClass]
+	if typeof(webhookSettings) == "table" and typeof(webhookSettings["Mentionable_Ids"]) == "table" then
+		local roleIds = webhookSettings["Mentionable_Ids"]["Roles"]
+		local userIds = webhookSettings["Mentionable_Ids"]["Users"]
 		
 		if roleIds ~= nil then
 			for _,v in roleIds do
@@ -122,39 +157,40 @@ module.FormatWebhookMentionableIDs = function(webhookClass)
 end
 ----------------------------------------------------------------
 
-local defaultParameters = {
-	{
-		["name"] = "DATE & TIME:",
-		["value"] = module.getTimeStampForDiscordEmbeds(),
-		["inline"] = true
-	},
+-- built per log so the date & time field shows when the log was sent rather than when the server started
+local function getDefaultFields()
+	return {
+		{
+			["name"] = "DATE & TIME:",
+			["value"] = module.getTimeStampForDiscordEmbeds(),
+			["inline"] = true
+		},
 
+		{
+			["name"] = "SERVER ID:",
+			["value"] = "``"..serverID.."``",
+			["inline"] = true
+		},
 
-	{
-		["name"] = "SERVER ID:",
-		["value"] = "``"..serverID.."``",
-		["inline"] = true
-	},
+		{
+			["name"] = "SERVER TYPE:",
+			["value"] = serverType,
+			["inline"] = true
+		},
 
+		{
+			["name"] = "SERVER OWNER:",
+			["value"] = sOwner,
+			["inline"] = true
+		},
 
-	{
-		["name"] = "SERVER TYPE:",
-		["value"] = serverType,
-		["inline"] = true
-	},
-
-	{
-		["name"] = "SERVER OWNER:",
-		["value"] = sOwner,
-		["inline"] = true
-	},
-
-	{
-		["name"] = "GAME/EXPERIENCE:",
-		["value"] = "["..tostring(game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)["Name"]).."](https://www.roblox.com/games/"..game.PlaceId.."/)",
-		["inline"] = true
-	},
-}
+		{
+			["name"] = "GAME/EXPERIENCE:",
+			["value"] = "["..tostring(experienceName).."](https://www.roblox.com/games/"..game.PlaceId.."/)",
+			["inline"] = true
+		},
+	}
+end
 
 ----------------------------------------------------------------
 
@@ -214,7 +250,7 @@ module.FormatCommandWebhook = function(command:ModuleScript,args:table)
 		)
 	end
 
-	for _,v in pairs(defaultParameters) do
+	for _,v in ipairs(getDefaultFields()) do
 		table.insert(data["embeds"][1]["fields"],v)
 	end
 
@@ -243,7 +279,7 @@ module.FormatDevConsoleLogWebhook = function(command:string)
 		}}
 	}
 
-	for _,v in pairs(defaultParameters) do
+	for _,v in ipairs(getDefaultFields()) do
 		table.insert(data["embeds"][1]["fields"],v)
 	end
 
@@ -320,7 +356,7 @@ module.FormatInfractionLogWebhook = function(targID:number,infracData:table,acti
 			}}
 		}
 
-		for _,v in pairs(defaultParameters) do
+		for _,v in ipairs(getDefaultFields()) do
 			table.insert(data["embeds"][1]["fields"],v)
 		end
 
@@ -380,7 +416,7 @@ module.FormatJoinLogWebhook = function(plr:Player,joinType:string,totalJoins:num
 
 		end
 
-		for _,v in pairs(defaultParameters) do
+		for _,v in ipairs(getDefaultFields()) do
 			table.insert(data["embeds"][1]["fields"],v)
 		end
 
@@ -421,7 +457,7 @@ module.FormatChatLogWebhook = function(plr:Player,msg:string)
 			}}
 		}
 
-		for _,v in pairs(defaultParameters) do
+		for _,v in ipairs(getDefaultFields()) do
 			table.insert(data["embeds"][1]["fields"],v)
 		end
 		return data
@@ -478,12 +514,60 @@ module.FormatHelpTicketWebhook = function(plr:Player,targetName:string,targetUID
 				}
 			}}
 		}
-		for _,v in pairs(defaultParameters) do
+		for _,v in ipairs(getDefaultFields()) do
 			table.insert(data["embeds"][1]["fields"],v)
 		end
 		return data
 	end
 	return nil
+end
+
+module.FormatSpamIncidentWebhook = function(incident)
+	if typeof(incident) ~= "table" then return nil end
+
+	local action = string.gsub(tostring(incident.action),"`","")
+
+	local data = {
+		["content"] = module.FormatWebhookMentionableIDs("SECURITY_LOGS"),
+		["embeds"] = {{
+			["title"] = "Request Spam Detected",
+			["description"] = "A player sent the admin system more requests than allowed. The extra requests were dropped.",
+			["type"] = "rich",
+			["color"] = tonumber(securityEmbedColour:ToHex(),16),
+			["fields"] = {
+				{
+					["name"] = "PLAYER:",
+					["value"] = "["..tostring(incident.username).."](https://www.roblox.com/users/"..tostring(incident.userId).."/profile)",
+					["inline"] = true
+				},
+				{
+					["name"] = "USER ID:",
+					["value"] = "``"..tostring(incident.userId).."``",
+					["inline"] = true
+				},
+				{
+					["name"] = "REMOTE / LAST ACTION:",
+					["value"] = "``"..tostring(incident.remote).."`` / ``"..action.."``",
+					["inline"] = true
+				},
+				{
+					["name"] = "DROPPED REQUESTS:",
+					["value"] = tostring(incident.count),
+					["inline"] = true
+				},
+				{
+					["name"] = "KICKED:",
+					["value"] = incident.kicked and "Yes" or "No",
+					["inline"] = true
+				},
+			}
+		}}
+	}
+
+	for _,v in ipairs(getDefaultFields()) do
+		table.insert(data["embeds"][1]["fields"],v)
+	end
+	return data
 end
 
 module.SendLog = function(wbhkid,data)

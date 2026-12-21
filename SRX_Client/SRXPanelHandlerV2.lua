@@ -792,6 +792,14 @@ function setupPanel()
 					filterLogs(cmdlogSearch.Text,commandLogsList)
 				end)
 
+				-- logs from before the panel was first opened
+				for _,logEntry in ipairs(csc_func:InvokeServer("GETMSGLOGS") or {}) do
+					task.spawn(createLog,"msg",logEntry)
+				end
+				for _,logEntry in ipairs(csc_func:InvokeServer("GETCMDLOGS") or {}) do
+					task.spawn(createLog,"cmd",logEntry)
+				end
+
 			end,
 		};
 
@@ -1146,7 +1154,7 @@ function setupPanel()
 				end
 
 				if v:GetAttribute("MinRank") then
-					if rID >= v:GetAttribute("MinRank") then
+					if (tonumber(rID) or -math.huge) >= (tonumber(v:GetAttribute("MinRank")) or math.huge) then
 						task.spawn(createButton)
 					end
 				else

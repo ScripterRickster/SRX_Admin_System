@@ -1,0 +1,1000 @@
+--[[
+	SRX WEB CONNECTIVITY
+
+	Connects this experience to the SRX web panel (https://sr-studios.onrender.com/srx by default):
+	- heartbeats tell the panel which servers are live, which staff are online and which theme each staff member uses
+	- new and removed infractions are mirrored to the panel
+	- bans, unbans, kicks, warnings, announcements and lookups queued on the panel are carried out here
+	- request spam detected by the remote rate limiter is reported to the panel
+
+	Everything is off until WebSettings.Enabled is true and a connection key is set (see SRXAdminSettings).
+]]
+
+local module = {}
+----------------------------------------------------------------
+repeat task.wait() until _G.SRX_ADMINSYS ~= nil
+local SETTINGS = require(_G.SRX_ADMINSYS:WaitForChild("SRXAdminSettings"))
+repeat task.wait() until _G.SRX_COMMANDS ~= nil
+local COMMANDS = _G.SRX_COMMANDS
+repeat task.wait() until _G.SRX_UTILITIES ~= nil
+local UTILITIES = _G.SRX_UTILITIES
+repeat task.wait() until _G.SRX_EVENTS ~= nil
+local EVENTS = _G.SRX_EVENTS
+----------------------------------------------------------------
+local playerUtil = require(UTILITIES.PlayerUtilities)
+local serverUtil = require(UTILITIES.ServerUtilities)
+----------------------------------------------------------------
+local HttpService = game:GetService("HttpService")
+local MessagingService = game:GetService("MessagingService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TextService = game:GetService("TextService")
+----------------------------------------------------------------
+local CSC_Event = EVENTS:WaitForChild("CSC_Event")
+----------------------------------------------------------------
+
+local PROTOCOL_VERSION = 1
+local DEFAULT_BASE_URL = "https://sr-studios.onrender.com"
+local BROADCAST_TOPIC = "SRX_WEB_ACTIONS"
+local GLOBAL_ANNOUNCEMENT_TOPIC = "SRX_GLOBALANNOUNCEMENTS"
+
+-- HttpService allows 500 requests a minute per server; the web panel never needs more than a fraction of that
+local REQUEST_BUDGET = 90
+local REQUEST_BUDGET_WINDOW = 60
+
+local MAX_QUEUED_EVENTS = 200
+local MAX_EVENTS_PER_REQUEST = 50
+local MAX_INCIDENTS_PER_REQUEST = 25
+
+local jobId = game.JobId ~= "" and game.JobId or "studio"
+
+----------------------------------------------------------------
+
+local function getWebSettings()
+	local web = SETTINGS.WebSettings
+	if typeof(web) ~= "table" then web = {} end
+	return web
+end
+
+local function getVersion()
+	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.0.0")
+end
+
+local function clamp(value,minimum,maximum,default)
+	local number = tonumber(value)
+	if number == nil then return default end
+	return math.clamp(number,minimum,maximum)
+end
+
+local function debugWarn(...)
+	if SETTINGS.EnableDebugComments or (SETTINGS.GeneralSettings and SETTINGS.GeneralSettings.EnableDebugComments) then
+		warn("SRX WEB |",...)
+	end
+end
+
+----------------------------------------------------------------
+-- state
+
+local state = {
+	Enabled = false;
+	Connected = false;
+	LastSync = nil; -- unix time of the last successful heartbeat
+	Problem = nil; -- why web connectivity is off, when it was turned off after starting
+	BaseUrl = DEFAULT_BASE_URL;
+	PanelUrl = DEFAULT_BASE_URL.."/srx";
+	Authorization = nil; -- "Bearer <key>" or a Secret from the Secrets Store
+
+	PausedUntil = 0; -- os.clock() time until which no requests are sent (after 429s and server errors)
+	Failures = 0;
+
+	HeartbeatAfter = 60;
+	PollAfter = 10;
+	ConfigNeeded = true;
+	ConfigRetryQueued = false;
+}
+
+local started = false
+local requestTokens,requestTokensUpdated = REQUEST_BUDGET,os.clock()
+
+local queuedInfractionEvents = {}
+local queuedStaff = {} -- [userId] = Player
+local queuedStaffRemovals = {} -- [userId] = true
+local queuedIncidents = {}
+local processedActions = {} -- [actionId] = true, so a re-delivered action is not carried out twice
+local processedActionOrder = {}
+
+local heartbeatInFlight,pollInFlight,flushInFlight = false,false,false
+local nextHeartbeatAt,nextPollAt,nextFlushAt = 0,0,0
+local lastBroadcastStatus = nil
+
+----------------------------------------------------------------
+-- helpers
+
+local function canonicalEncode(value)
+	-- JSON with sorted keys, so the same config always hashes the same way
+	local valueType = typeof(value)
+	if valueType == "table" then
+		local isArray = #value > 0 or next(value) == nil
+		if isArray then
+			local parts = {}
+			for _,item in ipairs(value) do
+				table.insert(parts,canonicalEncode(item))
+			end
+			return "["..table.concat(parts,",").."]"
+		end
+
+		local keys = {}
+		for key in pairs(value) do
+			table.insert(keys,tostring(key))
+		end
+		table.sort(keys)
+
+		local parts = {}
+		for _,key in ipairs(keys) do
+			table.insert(parts,HttpService:JSONEncode(key)..":"..canonicalEncode(value[key]))
+		end
+		return "{"..table.concat(parts,",").."}"
+	elseif valueType == "string" or valueType == "number" or valueType == "boolean" then
+		return HttpService:JSONEncode(value)
+	end
+	return "null"
+end
+
+local function hashString(text:string):string
+	-- FNV-1a (32 bit) + length; only used to notice config changes. The prime 16777619 is 2^24 + 403, which keeps the
+	-- multiplication exact in a double
+	local hash = 2166136261
+	for i = 1,string.len(text) do
+		hash = bit32.bxor(hash,string.byte(text,i))
+		hash = (bit32.lshift(hash,24) + hash * 403) % 4294967296
+	end
+	return string.format("%08x%x",hash,string.len(text))
+end
+
+local function extractAssetId(value):string
+	if value == nil then return "" end
+	local text = tostring(value)
+	return text:match("rbxassetid://(%d+)") or text:match("[?&]id=(%d+)") or text:match("^(%d+)$") or ""
+end
+
+local function colourToHex(colour):string?
+	if typeof(colour) == "Color3" then
+		return "#"..colour:ToHex()
+	end
+	return nil
+end
+
+local function filterText(text:any,fromUserId:number):string?
+	if typeof(text) ~= "string" then return nil end
+	text = string.sub(text,1,400)
+	if text == "" then return "" end
+
+	local succ,result = pcall(function()
+		local filtered = TextService:FilterStringAsync(text,fromUserId,Enum.TextFilterContext.PublicChat)
+		return filtered:GetNonChatStringForBroadcastAsync()
+	end)
+
+	if succ then return result end
+	debugWarn("could not filter text from",fromUserId,result)
+	return nil
+end
+
+local function toWireInfraction(record,fallbackId)
+	if typeof(record) ~= "table" then return nil end
+	return {
+		id = tostring(record.InfractionID or fallbackId);
+		type = string.sub(tostring(record.InfractionType or "Unknown"),1,32);
+		reason = string.sub(tostring(record.Reason or ""),1,1000);
+		duration = string.sub(tostring(record.Duration or ""),1,64);
+		staffId = tonumber(record.StaffMemberID);
+		time = tonumber(record.InfractionTime) or os.time();
+		deletable = record.CanDelete == true;
+		source = "game";
+	}
+end
+
+local function isPanelPlayer(plr:Player):boolean
+	return plr:GetAttribute("SRX_CANUSEPANEL") == true or plr:GetAttribute("SRX_IS_STAFF") == true
+end
+
+local function buildStaffEntry(plr:Player)
+	return {
+		userId = plr.UserId;
+		username = plr.Name;
+		displayName = plr.DisplayName;
+		rankId = tonumber(plr:GetAttribute("SRX_RANKID")) or 0;
+		rankName = tostring(plr:GetAttribute("SRX_RANKNAME") or "");
+		rankColour = colourToHex(plr:GetAttribute("SRX_RANKCOLOUR"));
+		canUsePanel = plr:GetAttribute("SRX_CANUSEPANEL") == true;
+		isStaff = plr:GetAttribute("SRX_IS_STAFF") == true;
+		theme = {
+			assetId = extractAssetId(plr:GetAttribute("SRX_THEME"));
+			transparency = clamp(plr:GetAttribute("SRX_THEME_TRANSPARENCY"),0,1,0);
+		};
+		uiVersion = playerUtil.GetPanelVersion(plr);
+	}
+end
+
+----------------------------------------------------------------
+-- experience config sent to the web panel (ranks, binds and command levels decide who can do what there)
+
+local function buildConfig()
+	local ranks = {}
+	for rankName,rankInfo in pairs(SETTINGS.Ranks or {}) do
+		if typeof(rankInfo) == "table" and tonumber(rankInfo.RankId) ~= nil then
+			table.insert(ranks,{
+				id = tonumber(rankInfo.RankId);
+				name = tostring(rankName);
+				colour = colourToHex(rankInfo.RankColour);
+				canUsePanel = rankInfo.CanUsePanel == true;
+				isStaff = rankInfo.IsStaffRank == true;
+			})
+		end
+	end
+	table.sort(ranks,function(a,b) return a.id < b.id end)
+
+	local rankBinds = SETTINGS.RankBinds or {}
+
+	local users = {}
+	for _,bind in ipairs(rankBinds.Users or {}) do
+		if typeof(bind) == "table" and bind[1] ~= nil and tonumber(bind[2]) ~= nil then
+			table.insert(users,{user = tostring(bind[1]), rank = tonumber(bind[2])})
+		end
+	end
+
+	-- values of 255 or less are minimum group ranks, anything higher is a role id (same rule as PlayerUtilities)
+	local groups = {}
+	for groupId,binds in pairs(rankBinds.Groups or {}) do
+		if typeof(binds) == "table" then
+			for srxRankId,bindValue in pairs(binds) do
+				local entry = {groupId = tonumber(groupId), rank = tonumber(srxRankId)}
+				local value = tonumber(bindValue)
+				if entry.groupId and entry.rank and value then
+					if value <= 255 then
+						entry.minGroupRank = value
+					else
+						entry.roleId = value
+					end
+					table.insert(groups,entry)
+				end
+			end
+		end
+	end
+	table.sort(groups,function(a,b)
+		if a.groupId ~= b.groupId then return a.groupId < b.groupId end
+		return a.rank < b.rank
+	end)
+
+	local commands = {}
+	for _,cmd in ipairs(COMMANDS:GetChildren()) do
+		if cmd:IsA("ModuleScript") then
+			local succ,info = pcall(require,cmd)
+			if succ and typeof(info) == "table" and info.ExecutableCommand ~= false and tonumber(info.ExecutionLevel) ~= nil then
+				table.insert(commands,{
+					name = cmd.Name;
+					level = tonumber(info.ExecutionLevel);
+					lockToRank = info.LockToRank == true;
+					crossServer = info.CrossServerUse == true;
+				})
+			end
+		end
+	end
+	table.sort(commands,function(a,b) return a.name < b.name end)
+
+	local panelSettings = SETTINGS.PanelSettings or {}
+	local themeTable = SETTINGS.ClientThemes or panelSettings.ClientThemes or {}
+	local themes = {}
+	for themeName,themeInfo in pairs(themeTable) do
+		if typeof(themeInfo) == "table" then
+			table.insert(themes,{
+				name = tostring(themeName);
+				assetId = extractAssetId(themeInfo.ThemeID);
+				transparency = clamp(themeInfo.ThemeTransparency,0,1,0);
+			})
+		end
+	end
+	table.sort(themes,function(a,b) return a.name < b.name end)
+
+	local defaultTheme = {assetId = "", transparency = 0}
+	local defaultThemeInfo = themeTable[getWebSettings().DefaultTheme]
+	if typeof(defaultThemeInfo) == "table" then
+		defaultTheme = {
+			assetId = extractAssetId(defaultThemeInfo.ThemeID);
+			transparency = clamp(defaultThemeInfo.ThemeTransparency,0,1,0);
+		}
+	end
+
+	local administrative = SETTINGS.AdministrativeSettings or {}
+	local banSettings = SETTINGS.BanSettings or {}
+
+	return {
+		ranks = ranks;
+		rankBinds = {
+			users = users;
+			groups = groups;
+			defaultRank = tonumber(rankBinds.DefaultAdminRank) or 0;
+		};
+		commands = commands;
+		manageInfractionRank = tonumber(SETTINGS.ManageInfractionRank or administrative.ManageInfractionRank) or 0;
+		themes = themes;
+		defaultTheme = defaultTheme;
+		defaultPanelVersion = playerUtil.GetDefaultPanelVersion();
+		datastoreName = tostring(SETTINGS.DatastoreName or (SETTINGS.DatastoreSettings and SETTINGS.DatastoreSettings.DatastoreName) or "");
+		excludeAltsInBans = banSettings.ExcludeAltsInBans == true;
+	}
+end
+
+local experienceConfig = nil
+local experienceConfigHash = nil
+
+----------------------------------------------------------------
+-- status (shown on the in-game panels)
+
+module.GetStatus = function()
+	return {
+		Enabled = state.Enabled;
+		Connected = state.Connected;
+		Url = state.PanelUrl;
+		LastSync = state.LastSync;
+		Problem = state.Problem;
+	}
+end
+
+local function broadcastStatusIfChanged()
+	local status = module.GetStatus()
+	local signature = tostring(status.Enabled)..tostring(status.Connected)..tostring(status.Problem)
+	if signature ~= lastBroadcastStatus then
+		lastBroadcastStatus = signature
+		serverUtil.FireToPanelUsers("webstatus",status)
+	end
+end
+
+local function disable(problem:string)
+	if not state.Enabled then return end
+	state.Enabled = false
+	state.Connected = false
+	state.Problem = problem
+	warn("SRX WEB | web panel connectivity turned off: "..problem)
+	broadcastStatusIfChanged()
+end
+
+----------------------------------------------------------------
+-- requests
+
+local function takeRequestToken():boolean
+	local now = os.clock()
+	requestTokens = math.min(REQUEST_BUDGET,requestTokens + (now - requestTokensUpdated) * (REQUEST_BUDGET / REQUEST_BUDGET_WINDOW))
+	requestTokensUpdated = now
+	if requestTokens >= 1 then
+		requestTokens -= 1
+		return true
+	end
+	return false
+end
+
+local function pause(seconds:number)
+	state.PausedUntil = math.max(state.PausedUntil,os.clock() + seconds)
+end
+
+local function getHeader(headers,name:string)
+	if typeof(headers) ~= "table" then return nil end
+	for key,value in pairs(headers) do
+		if string.lower(tostring(key)) == name then
+			return value
+		end
+	end
+	return nil
+end
+
+-- returns (decoded body, nil) on success or (nil, error code, decoded body)
+local function request(method:string,path:string,body:any?)
+	if not state.Enabled then return nil,"disabled" end
+	if os.clock() < state.PausedUntil then return nil,"paused" end
+	if not takeRequestToken() then return nil,"budget" end
+
+	local options = {
+		Url = state.BaseUrl..path;
+		Method = method;
+		Headers = {
+			["Content-Type"] = "application/json";
+			["Authorization"] = state.Authorization;
+			["X-SRX-Universe"] = tostring(game.GameId);
+			["X-SRX-Place"] = tostring(game.PlaceId);
+			["X-SRX-Job"] = jobId;
+			["X-SRX-Version"] = getVersion();
+		};
+	}
+	if body ~= nil then
+		options.Body = HttpService:JSONEncode(body)
+	end
+
+	local succ,response = pcall(function()
+		return HttpService:RequestAsync(options)
+	end)
+
+	if not succ then
+		local message = tostring(response)
+		if string.find(string.lower(message),"http requests are not enabled",1,true) then
+			disable("HTTP requests are disabled. Turn on \"Allow HTTP Requests\" in Game Settings > Security.")
+			return nil,"http_disabled"
+		end
+		state.Failures += 1
+		pause(math.min(5 * 2 ^ math.min(state.Failures,6),300))
+		debugWarn("request failed:",method,path,message)
+		return nil,"network_error"
+	end
+
+	local decoded = nil
+	if typeof(response.Body) == "string" and response.Body ~= "" then
+		local decodedSucc,value = pcall(function()
+			return HttpService:JSONDecode(response.Body)
+		end)
+		if decodedSucc then decoded = value end
+	end
+
+	local status = response.StatusCode
+	if status == 429 then
+		local retryAfter = tonumber(getHeader(response.Headers,"retry-after")) or (typeof(decoded) == "table" and tonumber(decoded.retryAfter)) or 30
+		pause(math.clamp(retryAfter,1,600))
+		debugWarn("rate limited by the web panel for",retryAfter,"seconds")
+		return nil,"rate_limited",decoded
+	elseif status == 401 then
+		disable("the web panel rejected the connection key. Create a new key on the web panel and update WebSettings.")
+		return nil,"unauthorized",decoded
+	elseif status >= 500 then
+		state.Failures += 1
+		pause(math.min(5 * 2 ^ math.min(state.Failures,6),300))
+		return nil,"server_error",decoded
+	elseif status >= 400 then
+		local code = typeof(decoded) == "table" and decoded.error or ("http_"..tostring(status))
+		return nil,tostring(code),decoded
+	end
+
+	state.Failures = 0
+	return (typeof(decoded) == "table" and decoded or {}),nil
+end
+
+----------------------------------------------------------------
+-- heartbeat
+
+local function sendHeartbeat(closing:boolean?)
+	if heartbeatInFlight and not closing then return end
+	heartbeatInFlight = true
+
+	local playerIds,staff = {},{}
+	for _,plr in ipairs(Players:GetPlayers()) do
+		if #playerIds < 200 then
+			table.insert(playerIds,plr.UserId)
+		end
+		if isPanelPlayer(plr) and plr:GetAttribute("SRX_RANKID") ~= nil then
+			table.insert(staff,buildStaffEntry(plr))
+		end
+	end
+
+	local body = {
+		protocol = PROTOCOL_VERSION;
+		configHash = experienceConfigHash;
+		server = {
+			jobId = jobId;
+			placeId = game.PlaceId;
+			privateServer = game.PrivateServerId ~= "";
+			playerCount = #Players:GetPlayers();
+			maxPlayers = Players.MaxPlayers;
+			uptime = serverUtil.GetServerTime();
+			version = getVersion();
+			panelVersion = playerUtil.GetDefaultPanelVersion();
+			closing = closing == true;
+		};
+		players = playerIds;
+		staff = staff;
+	}
+	if state.ConfigNeeded and not closing then
+		body.config = experienceConfig
+	end
+
+	local response = request("POST","/api/srx/v1/game/heartbeat",body)
+	heartbeatInFlight = false
+
+	if response then
+		state.Connected = true
+		state.LastSync = os.time()
+		state.HeartbeatAfter = clamp(response.heartbeatAfter,30,300,60)
+		state.PollAfter = clamp(response.pollAfter,5,120,10)
+		if typeof(response.web) == "table" and typeof(response.web.url) == "string" then
+			state.PanelUrl = response.web.url
+		end
+
+		local sentConfig = body.config ~= nil
+		state.ConfigNeeded = response.configNeeded == true
+		-- the panel asked for the config: send it right away, but only once per heartbeat so a mismatch can't loop
+		if state.ConfigNeeded and not sentConfig and not state.ConfigRetryQueued and not closing then
+			state.ConfigRetryQueued = true
+			task.delay(1,function()
+				state.ConfigRetryQueued = false
+				sendHeartbeat(false)
+			end)
+		end
+
+		if (tonumber(response.pendingActions) or 0) > 0 then
+			nextPollAt = 0
+		end
+	elseif state.Enabled then
+		state.Connected = false
+	end
+
+	broadcastStatusIfChanged()
+end
+
+----------------------------------------------------------------
+-- actions queued on the web panel
+
+local function broadcastToServers(data)
+	data.origin = jobId
+	local succ,err = pcall(function()
+		MessagingService:PublishAsync(BROADCAST_TOPIC,HttpService:JSONEncode(data))
+	end)
+	if not succ then
+		debugWarn("could not reach the other servers:",err)
+	end
+end
+
+local function handleBroadcast(data)
+	if typeof(data) ~= "table" then return end
+	local target = Players:GetPlayerByUserId(tonumber(data.targetId) or 0)
+	if target == nil then return end
+
+	if data.kind == "kick" then
+		target:Kick(tostring(data.reason or "You have been kicked."))
+	elseif data.kind == "warn" then
+		CSC_Event:FireClient(target,"Warn",tonumber(data.actorId),tostring(data.reason or ""))
+	end
+end
+
+local actionHandlers = {}
+
+-- each handler returns (ok, result or error message)
+actionHandlers.ban = function(targetId:number,params,actorId:number)
+	local reason = filterText(params.reason,actorId)
+	if reason == nil or reason == "" then reason = "No Reason" end
+	local privateReason = typeof(params.privateReason) == "string" and string.sub(params.privateReason,1,1000) or ""
+	local days = tonumber(params.durationDays)
+	if days ~= nil and days <= 0 then days = nil end
+
+	if params.appliedViaCloud ~= true then
+		local succ,err = playerUtil.BanPlayer(targetId,reason,privateReason,days,params.excludeAlts == true)
+		if not succ then
+			return false,"ban failed: "..tostring(err)
+		end
+	end
+
+	local record = playerUtil.RecordPlayerInfraction(targetId,{
+		StaffMemberID = actorId;
+		InfractionType = "Ban";
+		Reason = reason;
+		Duration = days and (tostring(days).." Day(s)") or "Permanent";
+		InfractionID = params.infractionId;
+	})
+	return true,{recorded = record ~= nil}
+end
+
+actionHandlers.unban = function(targetId:number,params,actorId:number)
+	local reason = filterText(params.reason,actorId)
+	if reason == nil or reason == "" then reason = "N/A" end
+
+	if params.appliedViaCloud ~= true then
+		local succ,err = playerUtil.UnbanPlayer(targetId)
+		if not succ then
+			return false,tostring(err)
+		end
+	end
+
+	local record = playerUtil.RecordPlayerInfraction(targetId,{
+		StaffMemberID = actorId;
+		InfractionType = "Unban";
+		Reason = reason;
+		Duration = "Not Applicable";
+		InfractionID = params.infractionId;
+	})
+	return true,{recorded = record ~= nil}
+end
+
+actionHandlers.kick = function(targetId:number,params,actorId:number)
+	local reason = filterText(params.reason,actorId)
+	if reason == nil or reason == "" then reason = "N/A" end
+
+	local record = playerUtil.RecordPlayerInfraction(targetId,{
+		StaffMemberID = actorId;
+		InfractionType = "Kick";
+		Reason = reason;
+		Duration = "Not Applicable";
+		InfractionID = params.infractionId;
+	})
+
+	local data = {kind = "kick", targetId = targetId, reason = reason}
+	handleBroadcast(data)
+	broadcastToServers(data)
+	return true,{recorded = record ~= nil}
+end
+
+actionHandlers.warn = function(targetId:number,params,actorId:number)
+	local reason = filterText(params.reason,actorId)
+	if reason == nil or reason == "" then
+		return false,"the warning could not be filtered"
+	end
+
+	local record = playerUtil.RecordPlayerInfraction(targetId,{
+		StaffMemberID = actorId;
+		InfractionType = "Warn";
+		Reason = reason;
+		Deletable = true;
+		Duration = "Not Applicable";
+		InfractionID = params.infractionId;
+	})
+
+	local data = {kind = "warn", targetId = targetId, actorId = actorId, reason = reason}
+	handleBroadcast(data)
+	broadcastToServers(data)
+	return true,{recorded = record ~= nil}
+end
+
+actionHandlers.announce = function(_targetId:number?,params,actorId:number)
+	local message = filterText(params.message,actorId)
+	if message == nil or message == "" then
+		return false,"the announcement could not be filtered"
+	end
+
+	local payload = HttpService:JSONEncode({STAFF_ID = actorId, MESSAGE = message})
+	local succ = pcall(function()
+		MessagingService:PublishAsync(GLOBAL_ANNOUNCEMENT_TOPIC,payload)
+	end)
+	if not succ then
+		-- MessagingService is unavailable (e.g. in Studio), so at least this server gets the announcement
+		CSC_Event:FireAllClients("announcement",actorId,message)
+	end
+	return true,nil
+end
+
+actionHandlers.deleteinfraction = function(targetId:number,params,actorId:number)
+	if typeof(params.infractionId) ~= "string" then
+		return false,"missing infraction id"
+	end
+	local removed = playerUtil.DeletePlayerInfraction(targetId,params.infractionId,actorId)
+	if not removed then
+		return false,"the infraction does not exist or cannot be deleted"
+	end
+	return true,nil
+end
+
+actionHandlers.lookup = function(targetId:number)
+	local infractions = playerUtil.GetPlayerInfractions(targetId)
+	if infractions == nil then
+		return false,"the infractions could not be loaded"
+	end
+
+	local list = {}
+	for infractionId,record in pairs(infractions) do
+		local wire = toWireInfraction(record,infractionId)
+		if wire then table.insert(list,wire) end
+	end
+	table.sort(list,function(a,b) return a.time > b.time end)
+	while #list > 200 do
+		table.remove(list)
+	end
+
+	local banInfo = playerUtil.GetPlayerBanInfo(targetId)
+	local ban = nil
+	if banInfo and banInfo.Banned then
+		ban = {
+			startTime = banInfo.StartTime;
+			durationSeconds = banInfo.Duration;
+			displayReason = banInfo.DisplayReason;
+			privateReason = banInfo.PrivateReason;
+		}
+	end
+
+	return true,{banned = banInfo ~= nil and banInfo.Banned == true, ban = ban, infractions = list}
+end
+
+local function rememberAction(actionId:string):boolean
+	if processedActions[actionId] then return false end
+	processedActions[actionId] = true
+	table.insert(processedActionOrder,actionId)
+	while #processedActionOrder > 300 do
+		processedActions[table.remove(processedActionOrder,1)] = nil
+	end
+	return true
+end
+
+local function processAction(action)
+	if typeof(action) ~= "table" or action.id == nil then return end
+	local actionId = tostring(action.id)
+	if not rememberAction(actionId) then return end
+
+	local actionType = string.lower(tostring(action.type))
+	local params = typeof(action.params) == "table" and action.params or {}
+	local actorId = typeof(action.actor) == "table" and tonumber(action.actor.userId) or nil
+	local targetId = tonumber(action.targetId)
+
+	local handler = actionHandlers[actionType]
+	local ok,result,errorMessage = false,nil,nil
+
+	if handler == nil then
+		errorMessage = "this SRX version does not support '"..actionType.."' actions"
+	elseif actorId == nil or (targetId == nil and actionType ~= "announce") then
+		errorMessage = "the action is missing its target or staff member"
+	else
+		local succ,handlerOk,handlerResult = pcall(handler,targetId,params,actorId)
+		if not succ then
+			errorMessage = tostring(handlerOk)
+		elseif handlerOk then
+			ok,result = true,handlerResult
+		else
+			errorMessage = tostring(handlerResult)
+		end
+	end
+
+	local _,err = request("POST","/api/srx/v1/game/actions/"..HttpService:UrlEncode(actionId).."/ack",{
+		ok = ok;
+		error = errorMessage and string.sub(errorMessage,1,500) or nil;
+		result = result;
+	})
+	if err then
+		debugWarn("could not acknowledge action",actionId,err)
+	end
+end
+
+local function pollActions()
+	if pollInFlight then return end
+	pollInFlight = true
+
+	local response = request("GET","/api/srx/v1/game/actions?limit=10")
+	pollInFlight = false
+
+	if response and typeof(response.actions) == "table" then
+		state.PollAfter = clamp(response.pollAfter,5,120,state.PollAfter)
+		for _,action in ipairs(response.actions) do
+			task.spawn(processAction,action)
+		end
+		-- a full page means more are waiting
+		if #response.actions >= 10 then
+			nextPollAt = os.clock() + 2
+		end
+	end
+end
+
+----------------------------------------------------------------
+-- batched pushes (infractions, staff, spam incidents)
+
+local function queueInfractionEvent(event)
+	table.insert(queuedInfractionEvents,event)
+	while #queuedInfractionEvents > MAX_QUEUED_EVENTS do
+		table.remove(queuedInfractionEvents,1)
+	end
+end
+
+local function takeBatch(list,size:number)
+	local batch = {}
+	while #list > 0 and #batch < size do
+		table.insert(batch,table.remove(list,1))
+	end
+	return batch
+end
+
+local function requeueBatch(list,batch)
+	for i = #batch,1,-1 do
+		table.insert(list,1,batch[i])
+	end
+	while #list > MAX_QUEUED_EVENTS do
+		table.remove(list)
+	end
+end
+
+local function flushQueues()
+	if flushInFlight then return end
+	flushInFlight = true
+
+	if #queuedInfractionEvents > 0 then
+		local batch = takeBatch(queuedInfractionEvents,MAX_EVENTS_PER_REQUEST)
+		local _,err = request("POST","/api/srx/v1/game/infractions",{events = batch})
+		if err == "rate_limited" or err == "paused" or err == "budget" or err == "network_error" or err == "server_error" then
+			requeueBatch(queuedInfractionEvents,batch)
+		end
+	end
+
+	if next(queuedStaff) ~= nil or next(queuedStaffRemovals) ~= nil then
+		local staff,removed = {},{}
+		for userId,plr in pairs(queuedStaff) do
+			if plr.Parent == Players and isPanelPlayer(plr) then
+				table.insert(staff,buildStaffEntry(plr))
+			else
+				table.insert(removed,userId)
+			end
+		end
+		for userId in pairs(queuedStaffRemovals) do
+			table.insert(removed,userId)
+		end
+
+		local _,err = request("POST","/api/srx/v1/game/staff",{staff = staff, removed = removed})
+		if err == nil or (err ~= "rate_limited" and err ~= "paused" and err ~= "budget" and err ~= "network_error" and err ~= "server_error") then
+			table.clear(queuedStaff)
+			table.clear(queuedStaffRemovals)
+		end
+	end
+
+	if #queuedIncidents > 0 then
+		local batch = takeBatch(queuedIncidents,MAX_INCIDENTS_PER_REQUEST)
+		local _,err = request("POST","/api/srx/v1/game/incidents",{incidents = batch})
+		if err == "rate_limited" or err == "paused" or err == "budget" or err == "network_error" or err == "server_error" then
+			requeueBatch(queuedIncidents,batch)
+		end
+	end
+
+	flushInFlight = false
+end
+
+local function registerListeners()
+	playerUtil.AddListener("InfractionCreated",function(userId,record)
+		if getWebSettings().SyncInfractions == false then return end
+		local wire = toWireInfraction(record)
+		if wire then
+			queueInfractionEvent({op = "create", targetId = tonumber(userId), infraction = wire})
+		end
+	end)
+
+	playerUtil.AddListener("InfractionDeleted",function(userId,infractionId,staffId)
+		if getWebSettings().SyncInfractions == false then return end
+		queueInfractionEvent({op = "delete", targetId = tonumber(userId), infractionId = tostring(infractionId), staffId = tonumber(staffId)})
+	end)
+
+	playerUtil.AddListener("StaffUpdated",function(plr)
+		if isPanelPlayer(plr) then
+			queuedStaff[plr.UserId] = plr
+			queuedStaffRemovals[plr.UserId] = nil
+		else
+			queuedStaff[plr.UserId] = nil
+			queuedStaffRemovals[plr.UserId] = true
+		end
+	end)
+
+	serverUtil.AddSpamIncidentListener(function(incident)
+		local security = SETTINGS.SecuritySettings
+		if typeof(security) == "table" and security.ReportSpam == false then return end
+		table.insert(queuedIncidents,{
+			userId = incident.userId;
+			username = incident.username;
+			remote = incident.remote;
+			action = incident.action;
+			count = incident.count;
+			windowSeconds = incident.windowSeconds;
+			firstAt = incident.firstAt;
+			lastAt = incident.lastAt;
+			kicked = incident.kicked;
+		})
+		while #queuedIncidents > MAX_QUEUED_EVENTS do
+			table.remove(queuedIncidents,1)
+		end
+	end)
+end
+
+----------------------------------------------------------------
+
+local function scheduler()
+	sendHeartbeat(false)
+	nextHeartbeatAt = os.clock() + state.HeartbeatAfter
+	nextFlushAt = os.clock() + 5
+	nextPollAt = math.min(nextPollAt,os.clock() + 2)
+
+	local processActions = getWebSettings().ProcessWebActions ~= false
+
+	while state.Enabled do
+		task.wait(1)
+		local now = os.clock()
+
+		if now >= nextHeartbeatAt then
+			nextHeartbeatAt = now + state.HeartbeatAfter
+			task.spawn(sendHeartbeat,false)
+		end
+
+		if processActions and now >= nextPollAt then
+			nextPollAt = now + state.PollAfter + math.random()
+			task.spawn(pollActions)
+		end
+
+		if now >= nextFlushAt then
+			nextFlushAt = now + 5
+			task.spawn(flushQueues)
+		end
+	end
+end
+
+local function resolveAuthorization(web):(any,string?)
+	local secretName = web.ConnectionKeySecret
+	if typeof(secretName) == "string" and secretName ~= "" then
+		local succ,secret = pcall(function()
+			return HttpService:GetSecret(secretName)
+		end)
+		if not succ then
+			return nil,"the secret \""..secretName.."\" could not be read from the Secrets Store ("..tostring(secret)..")"
+		end
+		return secret:AddPrefix("Bearer "),nil
+	end
+
+	local key = web.ConnectionKey
+	if typeof(key) ~= "string" or key == "" then
+		return nil,"no connection key is set (WebSettings.ConnectionKey or WebSettings.ConnectionKeySecret)"
+	end
+	if not string.match(key,"^srxk_%d+_[%w_%-]+$") then
+		return nil,"WebSettings.ConnectionKey is not a valid SRX connection key"
+	end
+	if not string.match(key,"^srxk_"..tostring(game.GameId).."_") then
+		return nil,"the connection key belongs to a different experience"
+	end
+	return "Bearer "..key,nil
+end
+
+module.Start = function()
+	if started then return end
+	started = true
+
+	local web = getWebSettings()
+	if web.Enabled ~= true then return end
+
+	if RunService:IsStudio() and web.EnableInStudio ~= true then
+		print("SRX WEB | web panel connectivity is off in Studio (set WebSettings.EnableInStudio to test it)")
+		return
+	end
+
+	if game.GameId == 0 then
+		warn("SRX WEB | publish the experience before connecting it to the web panel")
+		return
+	end
+
+	local authorization,problem = resolveAuthorization(web)
+	if authorization == nil then
+		warn("SRX WEB | web panel connectivity is off: "..tostring(problem))
+		state.Problem = problem
+		return
+	end
+
+	local baseUrl = typeof(web.BaseUrl) == "string" and web.BaseUrl ~= "" and web.BaseUrl or DEFAULT_BASE_URL
+	baseUrl = string.gsub(baseUrl,"/+$","")
+
+	state.Authorization = authorization
+	state.BaseUrl = baseUrl
+	state.PanelUrl = baseUrl.."/srx"
+	state.Enabled = true
+
+	experienceConfig = buildConfig()
+	experienceConfigHash = hashString(canonicalEncode(experienceConfig))
+
+	registerListeners()
+
+	task.spawn(function()
+		local succ,err = pcall(function()
+			MessagingService:SubscribeAsync(BROADCAST_TOPIC,function(message)
+				local decodedSucc,data = pcall(function()
+					return HttpService:JSONDecode(message.Data)
+				end)
+				if decodedSucc and typeof(data) == "table" and data.origin ~= jobId then
+					handleBroadcast(data)
+				end
+			end)
+		end)
+		if not succ then
+			debugWarn("could not subscribe to",BROADCAST_TOPIC,err)
+		end
+	end)
+
+	task.spawn(scheduler)
+end
+
+-- called from BindToClose: pushes anything still queued and tells the panel this server is gone
+module.Shutdown = function()
+	if not state.Enabled then return end
+	state.PausedUntil = 0
+	flushInFlight = false
+	flushQueues()
+	sendHeartbeat(true)
+end
+
+return module
