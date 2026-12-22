@@ -196,12 +196,18 @@ module.PanelSettings = {
 	-- also note that module.UIVersion is not required to be included in your config file
 
 	AllowPlayerUIChoice = true; -- whether staff can switch between the V2 and V3 panels from the panel's settings page (their choice is saved)
+
+	Branding = { -- the logo and name in the top-left corner of the V3 panel (also shown while it loads)
+		Logo = "rbxthumb://type=GroupIcon&id=35835030&w=150&h=150"; -- default: the SR Studios logo || any image ("rbxassetid://123..."), your group's icon ("rbxthumb://type=GroupIcon&id=YOUR GROUP ID&w=150&h=150"), or "" for no logo
+		Title = ""; -- default: "" || text next to the logo, like your game's name
+		Subtitle = ""; -- default: "" || smaller, dimmed text after the title, like "ADMIN"
+	};
 	
 	SystemAccessType = "Tool"; -- whether you use a tool to bring up the UI, or you click on a button at the top || "Tool" -> a tool that you equip to bring up the UI, "Button"  -> a button that you click at the top of your screen to bring up the UI || any invalid options will be treated by the default option of a "tool"
 	
 	UpdateLog = { -- update log description area
 		Enabled = true; -- whether to show the update log inside of the admin panel
-		Text = "SRX Admin V3 Release 🔥 | New V3 panel, the SRX web panel and request spam protection"; -- description for the update log - supports richtext
+		Text = "SRX Admin V3.1 🔥 | Logs on the SRX web panel, your own logo on the V3 panel and a loading screen"; -- description for the update log - supports richtext
 	};
 	
 	CommandConsoleSettings = { -- settings for the built-in command console
@@ -244,6 +250,13 @@ module.WebSettings = { -- the SRX web panel: manage bans, infractions and more f
 	SyncInfractions = true; -- send new and removed infractions to the web panel
 	ProcessWebActions = true; -- carry out the bans, unbans, kicks, warnings and announcements made on the web panel
 	EnableInStudio = false; -- whether Studio test servers connect too (they will process web actions like live servers do)
+	Logs = { -- what the web panel's Logs page gets from this experience (kept there for 30 days). Staff with web panel access see these, except System, which only the experience's owner sees
+		System = true; -- the admin system's info, warnings and errors, including script errors in SRX's scripts
+		Moderation = true; -- commands staff run (with what they were run on and whether they worked), infractions deleted in the panel and automatic kicks for spam
+		HelpTickets = true; -- help tickets and help requests
+		Joins = true; -- players joining and leaving
+		Chat = true; -- chat messages, filtered by Roblox before they're sent
+	};
 };
 
 module.SecuritySettings = { -- protection against players spamming the admin system's remotes

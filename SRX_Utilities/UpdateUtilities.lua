@@ -19,6 +19,7 @@ local UTILITIES = _G.SRX_UTILITIES
 
 local webhookUtil = require(UTILITIES.WebhookUtilities)
 local playerUtil = require(UTILITIES.PlayerUtilities)
+local logUtil = require(UTILITIES.LogUtilities)
 
 local CSC_Event = EVENTS:WaitForChild("CSC_Event")
 local PanelCSC_Event = EVENTS:WaitForChild("PanelCSC_Event")
@@ -186,9 +187,7 @@ local function checkForUpdate()
 	else
 		-- no "Allow HTTP Requests", GitHub's limit for shared server addresses, or no release yet: try again later
 		failedAt = os.time()
-		if SETTINGS.EnableDebugComments or (SETTINGS.GeneralSettings and SETTINGS.GeneralSettings.EnableDebugComments) then
-			warn("SRX ADMIN SYSTEM | couldn't check GitHub for updates: "..tostring(problem))
-		end
+		logUtil.Warn("Updates","Couldn't check GitHub for updates: "..tostring(problem),{Print = "debug"})
 	end
 end
 

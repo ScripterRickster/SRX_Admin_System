@@ -20,6 +20,7 @@ local SSC_Event = EVENTS:WaitForChild("SSC_Event")
 
 local serverUtil = require(UTILITIES.ServerUtilities)
 local webhookUtil = require(UTILITIES.WebhookUtilities)
+local logUtil = require(UTILITIES.LogUtilities)
 
 ----------------------------------------------------------------
 local MPS = game:GetService("MarketplaceService")
@@ -287,6 +288,7 @@ module.SetupPlayer = function(plr:Player)
 				webhookUtil.SendLog(joinLogsWebhook,webhookUtil.FormatJoinLogWebhook(plr,"JOIN",joins,playTime))
 			end)
 		end
+		logUtil.Join(plr,joins)
 
 		local function setupPlayerRank()
 			local userRanked = false
@@ -581,6 +583,8 @@ module.SetupPlayer = function(plr:Player)
 		end)
 
 		plr.Chatted:Connect(function(msg)
+			logUtil.Chat(plr,msg)
+
 			local ohTagSetting = SETTINGS.OverheadTags or SETTINGS.DecorativeSettings.OverheadTags
 			if ohTagSetting["Enabled"] then
 				if string.lower(tostring(ohTagSetting["Command"])) == string.lower(msg) then
@@ -599,7 +603,9 @@ module.SetupPlayer = function(plr:Player)
 				if helpCMDEnabled then
 					if string.lower(tostring(helpCMD)) == string.lower(msg) then
 						task.defer(function()
-							module.CreatePlayerHelpRequest(plr)
+							if module.CreatePlayerHelpRequest(plr) then
+								logUtil.HelpRequest(plr)
+							end
 						end)
 					end
 				end
@@ -651,6 +657,11 @@ module.PlayerLeft = function(plr:Player)
 
 	if logJoins then
 		webhookUtil.SendLog(joinLogsWebhook,webhookUtil.FormatJoinLogWebhook(plr,"LEAVE",0,totalPlayTime))
+	end
+	-- JoinTime is cleared below, so a second PlayerLeft (BindToClose + PlayerRemoving) isn't logged twice
+	local joinedAt = playerJoinTime[userId] and tonumber(playerJoinTime[userId]["JoinTime"])
+	if joinedAt then
+		logUtil.Leave(plr,os.time() - joinedAt)
 	end
 
 	-- only ranks given with the SetRank command are saved, so rank binds (groups, gamepasses, ...) always stay authoritative
@@ -1018,7 +1029,7 @@ module.DeletePlayerInfraction = function(userid:number,infracID:string,staffId:n
 	end
 
 	notifyListeners("InfractionDeleted",userid,infracID,staffId)
-	return true
+	return true,removed
 end
 
 module.RemovePlayerInfraction = function(userid:number,infracID,staffMem:Player)
@@ -1027,7 +1038,20 @@ module.RemovePlayerInfraction = function(userid:number,infracID,staffMem:Player)
 	local staffRankID = tonumber(tostring(staffMem:GetAttribute("SRX_RANKID")))
 	local mfr = tonumber(SETTINGS.ManageInfractionRank or SETTINGS.AdministrativeSettings.ManageInfractionRank)
 	if staffRankID ~= nil and mfr ~= nil and staffRankID >= mfr then
-		module.DeletePlayerInfraction(userid,tostring(infracID),staffMem.UserId)
+		local deleted,record = module.DeletePlayerInfraction(userid,tostring(infracID),staffMem.UserId)
+		if deleted then
+			-- deletions made on the web panel are logged by the web panel itself
+			local infractionType = typeof(record) == "table" and record.InfractionType or nil
+			local target = game.Players:GetPlayerByUserId(tonumber(userid) or 0)
+			logUtil.Moderation({
+				Kind = "infraction-deleted";
+				Source = "panel";
+				Actor = staffMem;
+				Target = target or tonumber(userid);
+				Message = staffMem.Name .. " deleted " .. (if infractionType then "a " .. tostring(infractionType) .. " infraction" else "an infraction") .. " of " .. (if target then target.Name else "user " .. tostring(userid));
+				Details = {infractionId = tostring(infracID), type = if infractionType then tostring(infractionType) else nil};
+			})
+		end
 	end
 end
 
@@ -1139,6 +1163,7 @@ module.SavePlayerSettings = function(plr:Player)
 end
 ----------------------------------------------------------------
 
+-- returns true when it made a new request (help tickets also make one, for the player they report)
 module.CreatePlayerHelpRequest = function(plr:Player)
 	local helpCMDSettings = SETTINGS.HelpCMDSettings or SETTINGS.AdministrativeSettings.HelpCMDSettings
 	if plr and helpCMDSettings ~= nil and helpCMDSettings["Enabled"] then
@@ -1147,8 +1172,10 @@ module.CreatePlayerHelpRequest = function(plr:Player)
 			local requestedAt = os.time()
 			activeHelpRequests[plr.UserId] = requestedAt
 			serverUtil.FireToPanelUsers("CREATEHELPREQ",plr,requestedAt)
+			return true
 		end
 	end
+	return false
 end
 
 module.RemovePlayerHelpRequest = function(plr:Player)
@@ -1166,6 +1193,7 @@ module.HandlePlayerHelpRequest = function(plr1:Player,plr2:Player)
 		if activeHelpRequests[plr2.UserId] ~= nil then
 			local helpCMDSettings = SETTINGS.HelpCMDSettings or SETTINGS.AdministrativeSettings.HelpCMDSettings
 			if tonumber(tostring(helpCMDSettings["HandlerMinRank"])) <= tonumber(tostring(plr1:GetAttribute("SRX_RANKID"))) then
+				logUtil.HelpRequestHandled(plr1,plr2)
 				task.defer(function()
 					module.RemovePlayerHelpRequest(plr2)
 				end)
@@ -1221,9 +1249,10 @@ module.GetPlayerBanInfo = function(userid:number)
 	end)
 
 	if not success or not pages then
-		if SETTINGS.EnableDebugComments  or SETTINGS.GeneralSettings.EnableDebugComments then
-			warn("SRX | ERROR RETRIEVING BAN HISTORY")
-		end
+		logUtil.Warn("Bans","Couldn't read a player's ban history from Roblox",{
+			Print = "debug";
+			Details = {userId = userid, error = tostring(pages)};
+		})
 		return nil
 	end
 
@@ -1244,9 +1273,10 @@ module.GetPlayerBanInfo = function(userid:number)
 	if info.Duration ~= -1 then
 		local startDate = typeof(firstEntry.StartTime) == "string" and DateTime.fromIsoDate(firstEntry.StartTime) or nil
 		if startDate == nil then
-			if SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments then
-				warn("Invalid ISO 8601 format:", firstEntry.StartTime)
-			end
+			logUtil.Warn("Bans","Roblox sent a ban start time that couldn't be read",{
+				Print = "debug";
+				Details = {userId = userid, startTime = tostring(firstEntry.StartTime)};
+			})
 			info.Banned = false
 		else
 			info.Banned = os.time() - startDate.UnixTimestamp < info.Duration

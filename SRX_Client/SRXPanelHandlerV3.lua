@@ -1183,6 +1183,20 @@ local App = {
 	CooldownUntil = 0,
 }
 
+-- the logo and name in the corner and on the loading screen (PanelSettings.Branding). The server puts them on the
+-- ScreenGui, so they're there before anything loads; the SR Studios logo (its Roblox group's icon) by default.
+local DEFAULT_LOGO = "rbxthumb://type=GroupIcon&id=35835030&w=150&h=150"
+local BRANDING = (function()
+	local logo = gui:GetAttribute("SRX_BRAND_LOGO")
+	local title = gui:GetAttribute("SRX_BRAND_TITLE")
+	local subtitle = gui:GetAttribute("SRX_BRAND_SUBTITLE")
+	return {
+		Logo = if type(logo) == "string" then toImageId(trim(logo)) else DEFAULT_LOGO,
+		Title = if type(title) == "string" then trim(title) else "",
+		Subtitle = if type(subtitle) == "string" then trim(subtitle) else "",
+	}
+end)()
+
 -- page modules (each exposes .Frame plus its own functions)
 local HomePage, CommandsPage, PlayersPage, LookupPage = {}, {}, {}, {}
 local LogsPage, HelpPage, AssistantPage, SettingsPage = {}, {}, {}, {}
@@ -1266,36 +1280,55 @@ addPadding(Shell.TopBar, 0, 8, 0, 16)
 addList(Shell.TopBar, Enum.FillDirection.Horizontal, 12, { VerticalAlignment = Enum.VerticalAlignment.Center })
 
 do
-	local brand = newFrame({
-		Name = "Brand",
-		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromScale(0, 1),
-		LayoutOrder = 1,
-		Parent = Shell.TopBar,
-	})
-	addList(brand, Enum.FillDirection.Horizontal, 6, { VerticalAlignment = Enum.VerticalAlignment.Center })
-	newLabel({
-		Name = "Wordmark",
-		Text = "SRX",
-		FontFace = FONT.Bold,
-		TextSize = THEME.TextSize.Heading,
-		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 22),
-		LayoutOrder = 1,
-		Parent = brand,
-	})
-	newLabel({
-		Name = "Product",
-		Text = "ADMIN",
-		FontFace = FONT.SemiBold,
-		TextColor3 = THEME.Muted,
-		TextSize = THEME.TextSize.Caption,
-		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 16),
-		LayoutOrder = 2,
-		Parent = brand,
-	})
-	newDivider({ Size = UDim2.fromOffset(1, 18), LayoutOrder = 2, Parent = Shell.TopBar })
+	local hasLogo, hasTitle, hasSubtitle = BRANDING.Logo ~= "", BRANDING.Title ~= "", BRANDING.Subtitle ~= ""
+	if hasLogo or hasTitle or hasSubtitle then
+		local brand = newFrame({
+			Name = "Brand",
+			AutomaticSize = Enum.AutomaticSize.X,
+			Size = UDim2.fromScale(0, 1),
+			LayoutOrder = 1,
+			Parent = Shell.TopBar,
+		})
+		addList(brand, Enum.FillDirection.Horizontal, 8, { VerticalAlignment = Enum.VerticalAlignment.Center })
+		if hasLogo then
+			newImage({
+				Name = "Logo",
+				Image = BRANDING.Logo,
+				ScaleType = Enum.ScaleType.Fit,
+				Size = UDim2.fromOffset(30, 30),
+				LayoutOrder = 1,
+				Parent = brand,
+			})
+		end
+		if hasTitle then
+			local title = newLabel({
+				Name = "Wordmark",
+				Text = BRANDING.Title,
+				FontFace = FONT.Bold,
+				TextSize = THEME.TextSize.Heading,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				AutomaticSize = Enum.AutomaticSize.X,
+				Size = UDim2.fromOffset(0, 22),
+				LayoutOrder = 2,
+				Parent = brand,
+			})
+			make("UISizeConstraint", { MaxSize = Vector2.new(220, 22), Parent = title })
+		end
+		if hasSubtitle then
+			newLabel({
+				Name = "Product",
+				Text = BRANDING.Subtitle,
+				FontFace = FONT.SemiBold,
+				TextColor3 = THEME.Muted,
+				TextSize = THEME.TextSize.Caption,
+				AutomaticSize = Enum.AutomaticSize.X,
+				Size = UDim2.fromOffset(0, 16),
+				LayoutOrder = 3,
+				Parent = brand,
+			})
+		end
+		newDivider({ Size = UDim2.fromOffset(1, 18), LayoutOrder = 2, Parent = Shell.TopBar })
+	end
 end
 
 Shell.PageTitle = newLabel({
@@ -1518,6 +1551,175 @@ local function setBanner(message: string?)
 	local offset = if message then 44 else 0
 	Shell.Pages.Position = UDim2.fromOffset(0, offset)
 	Shell.Pages.Size = UDim2.new(1, 0, 1, -offset)
+end
+
+----------------------------------------------------------------
+-- loading screen: shown instead of the (still empty) pages until the panel's settings and commands load the first time
+----------------------------------------------------------------
+local Loading = { Active = false, Failed = false, Phase = 0, StartedAt = 0 }
+local LOADING_SLOW_AFTER = 6
+
+Loading.Frame = newFrame({
+	Name = "Loading",
+	Position = UDim2.fromOffset(0, THEME.TopBarHeight + 1),
+	Size = UDim2.new(1, 0, 1, -(THEME.TopBarHeight + 1)),
+	Visible = false,
+	ZIndex = 3,
+	Parent = Shell.Window,
+})
+do
+	local stack = newFrame({
+		Name = "Stack",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.new(1, -48, 0, 0),
+		Parent = Loading.Frame,
+	})
+	make("UISizeConstraint", { MaxSize = Vector2.new(380, math.huge), Parent = stack })
+	addList(stack, nil, 12, { HorizontalAlignment = Enum.HorizontalAlignment.Center })
+	if BRANDING.Logo ~= "" then
+		newImage({
+			Name = "Logo",
+			Image = BRANDING.Logo,
+			ScaleType = Enum.ScaleType.Fit,
+			Size = UDim2.fromOffset(72, 72),
+			LayoutOrder = 1,
+			Parent = stack,
+		})
+	end
+	if BRANDING.Title ~= "" then
+		newLabel({
+			Name = "Title",
+			Text = BRANDING.Title,
+			FontFace = FONT.Bold,
+			TextSize = THEME.TextSize.Heading,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Size = UDim2.new(1, 0, 0, 24),
+			LayoutOrder = 2,
+			Parent = stack,
+		})
+	end
+	local dots = newFrame({ Name = "Dots", Size = UDim2.fromOffset(44, 10), LayoutOrder = 3, Parent = stack })
+	addList(dots, Enum.FillDirection.Horizontal, 7, {
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+	})
+	Loading.Dots = {}
+	for index = 1, 3 do
+		local dot = newFrame({
+			Name = "Dot" .. index,
+			BackgroundColor3 = THEME.Accent,
+			BackgroundTransparency = 0.6,
+			Size = UDim2.fromOffset(8, 8),
+			LayoutOrder = index,
+			Parent = dots,
+		})
+		addCorner(dot, 4)
+		Loading.Dots[index] = dot
+	end
+	Loading.Message = newParagraph({
+		Name = "Message",
+		Text = "Loading the admin panel…",
+		TextColor3 = THEME.Muted,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		LayoutOrder = 4,
+		Parent = stack,
+	})
+	local actions = newFrame({
+		Name = "Actions",
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 32),
+		LayoutOrder = 5,
+		Visible = false,
+		Parent = stack,
+	})
+	addList(actions, Enum.FillDirection.Horizontal, 8, { VerticalAlignment = Enum.VerticalAlignment.Center })
+	Loading.Actions = actions
+	Loading.Retry = newButton({ Name = "Retry", Text = "Retry", Size = UDim2.fromOffset(0, 32), LayoutOrder = 1, Visible = false, Parent = actions }, "primary", function()
+		Loading.RetryLoad()
+	end)
+	Loading.Continue = newButton({ Name = "Continue", Text = "Continue anyway", Size = UDim2.fromOffset(0, 32), LayoutOrder = 2, Parent = actions }, "secondary", function()
+		Loading.Finish()
+	end)
+end
+
+local function setLoadingMessage(text: string, isError: boolean?)
+	Loading.Message.Text = text
+	Loading.Message.TextColor3 = if isError then THEME.Warning else THEME.Muted
+end
+
+-- one dot lit at a time while loading
+local function animateLoadingDots()
+	while Loading.Active and gui.Parent ~= nil do
+		Loading.Phase = Loading.Phase % 3 + 1
+		for index, dot in Loading.Dots do
+			dot.BackgroundTransparency = if index == Loading.Phase then 0 else 0.6
+		end
+		task.wait(0.2)
+	end
+end
+
+function Loading.Start()
+	Loading.Active = true
+	Loading.Failed = false
+	Shell.Rail.Visible = false
+	Shell.Content.Visible = false
+	Loading.Frame.Visible = true
+	Loading.Actions.Visible = false
+	Loading.Retry.Visible = false
+	setLoadingMessage("Loading the admin panel…")
+	task.spawn(animateLoadingDots)
+	local startedAt = os.clock()
+	Loading.StartedAt = startedAt
+	-- never stuck: after a while the panel can be used with whatever has loaded
+	task.delay(LOADING_SLOW_AFTER, function()
+		if Loading.Active and not Loading.Failed and Loading.StartedAt == startedAt then
+			setLoadingMessage("Still loading… the server may be busy.")
+			Loading.Actions.Visible = true
+		end
+	end)
+end
+
+function Loading.Finish()
+	if not Loading.Active then
+		return
+	end
+	Loading.Active = false
+	Loading.Frame.Visible = false
+	Shell.Rail.Visible = true
+	Shell.Content.Visible = true
+end
+
+function Loading.Fail()
+	Loading.Failed = true
+	setLoadingMessage("Couldn't load the admin panel. The server may be busy.", true)
+	Loading.Retry.Visible = true
+	Loading.Actions.Visible = true
+end
+
+-- after a load attempt: done once the settings or the commands arrived
+function Loading.AfterLoad()
+	if not Loading.Active then
+		return
+	end
+	if App.ConfigLoaded or App.CommandsLoaded then
+		Loading.Finish()
+	else
+		Loading.Fail()
+	end
+end
+
+function Loading.RetryLoad()
+	setButtonEnabled(Loading.Retry, false)
+	Loading.Failed = false
+	setLoadingMessage("Loading the admin panel…")
+	task.delay(2, function()
+		setButtonEnabled(Loading.Retry, true)
+	end)
+	-- App.Refresh ends the loading screen (or shows the failure again) when it's done
+	task.spawn(App.Refresh)
 end
 
 ----------------------------------------------------------------
@@ -5569,6 +5771,7 @@ function App.Refresh()
 		)
 	until not App.RefreshQueued
 	App.Refreshing = false
+	Loading.AfterLoad()
 end
 
 ----------------------------------------------------------------
@@ -5734,6 +5937,7 @@ updateResponsiveLayout()
 if gui.Enabled then
 	playIntro()
 end
+Loading.Start()
 
 task.spawn(function()
 	App.Refresh()

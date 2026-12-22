@@ -23,6 +23,7 @@ local EVENTS = _G.SRX_EVENTS
 ----------------------------------------------------------------
 local playerUtil = require(UTILITIES.PlayerUtilities)
 local serverUtil = require(UTILITIES.ServerUtilities)
+local logUtil = require(UTILITIES.LogUtilities)
 ----------------------------------------------------------------
 local HttpService = game:GetService("HttpService")
 local MessagingService = game:GetService("MessagingService")
@@ -45,6 +46,10 @@ local REQUEST_BUDGET_WINDOW = 60
 local MAX_QUEUED_EVENTS = 200
 local MAX_EVENTS_PER_REQUEST = 50
 local MAX_INCIDENTS_PER_REQUEST = 25
+-- the web panel takes up to 100 log entries per request, in a body of at most 256 kb
+local MAX_LOGS_PER_REQUEST = 100
+local MAX_LOG_BYTES = 180000
+local MAX_LOG_BODY = 250000
 -- the web panel takes up to 200 staff and 1000 removals per request
 local MAX_STAFF_PER_REQUEST = 100
 local MAX_REMOVED_PER_REQUEST = 500
@@ -62,7 +67,7 @@ local function getWebSettings()
 end
 
 local function getVersion()
-	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.0.0")
+	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.1.0")
 end
 
 local function clamp(value,minimum,maximum,default)
@@ -96,6 +101,8 @@ local state = {
 	PollAfter = 10;
 	ConfigNeeded = true;
 	ConfigRetryQueued = false;
+	-- whether the web panel takes log entries (its heartbeat answer says so); nil until it has answered
+	AcceptsLogs = nil;
 }
 
 local started = false
@@ -113,6 +120,8 @@ local pendingAcks = {} -- [actionId] = true for acknowledgements that couldn't b
 
 local heartbeatInFlight,pollInFlight,flushInFlight = false,false,false
 local nextHeartbeatAt,nextPollAt,nextFlushAt = 0,0,0
+-- log entries wait until then when the web panel's log allowance for this experience is used up
+local nextLogsAt = 0
 local lastBroadcastStatus = nil
 
 ----------------------------------------------------------------
@@ -367,6 +376,7 @@ local function disable(problem:string)
 	state.Enabled = false
 	state.Connected = false
 	state.Problem = problem
+	logUtil.SetUploading(false)
 	warn("SRX WEB | web panel connectivity turned off: "..problem)
 	broadcastStatusIfChanged()
 end
@@ -527,6 +537,13 @@ local function sendHeartbeat(closing:boolean?)
 		state.PollAfter = clamp(response.pollAfter,5,120,10)
 		if typeof(response.web) == "table" and typeof(response.web.url) == "string" then
 			state.PanelUrl = response.web.url
+		end
+
+		-- copies of the web panel from before its Logs page don't say they take logs, and aren't sent any
+		local acceptsLogs = response.logs == true
+		if acceptsLogs ~= state.AcceptsLogs then
+			state.AcceptsLogs = acceptsLogs
+			logUtil.SetUploading(acceptsLogs)
 		end
 
 		local sentConfig = body.config ~= nil
@@ -914,6 +931,41 @@ local function flushQueues()
 		end
 	end
 
+	if state.AcceptsLogs == true and os.clock() >= nextLogsAt and logUtil.HasWaiting() then
+		local batch = logUtil.TakeEntries(MAX_LOGS_PER_REQUEST,MAX_LOG_BYTES)
+		-- the batch's size is only estimated, and escaping makes JSON bigger: halve it until the body fits
+		while #batch > 1 do
+			local encoded,json = pcall(function()
+				return HttpService:JSONEncode({logs = batch})
+			end)
+			if encoded and #json <= MAX_LOG_BODY then break end
+			local rest = {}
+			for i = math.ceil(#batch / 2) + 1,#batch do
+				table.insert(rest,batch[i])
+			end
+			for _ = 1,#rest do
+				table.remove(batch)
+			end
+			logUtil.ReturnEntries(rest)
+		end
+
+		local response,err = request("POST","/api/srx/v1/game/logs",{logs = batch})
+		if err ~= nil and RETRYABLE_ERRORS[err] then
+			logUtil.ReturnEntries(batch)
+		elseif response then
+			-- the experience's log allowance ran out part-way: the rest goes again once it has refilled
+			local processed = tonumber(response.processedLogs)
+			if processed and processed >= 0 and processed < #batch then
+				local leftOver = {}
+				for i = processed + 1,#batch do
+					table.insert(leftOver,batch[i])
+				end
+				logUtil.ReturnEntries(leftOver)
+				nextLogsAt = os.clock() + clamp(response.logsRetryAfter,5,600,60)
+			end
+		end
+	end
+
 	flushInFlight = false
 end
 
@@ -1022,21 +1074,28 @@ module.Start = function()
 	if started then return end
 	started = true
 
+	-- log entries kept since the server started are only for the web panel
 	local web = getWebSettings()
-	if web.Enabled ~= true then return end
+	if web.Enabled ~= true then
+		logUtil.SetUploading(false)
+		return
+	end
 
 	if RunService:IsStudio() and web.EnableInStudio ~= true then
+		logUtil.SetUploading(false)
 		print("SRX WEB | web panel connectivity is off in Studio (set WebSettings.EnableInStudio to test it)")
 		return
 	end
 
 	if game.GameId == 0 then
+		logUtil.SetUploading(false)
 		warn("SRX WEB | publish the experience before connecting it to the web panel")
 		return
 	end
 
 	local authorization,problem = resolveAuthorization(web)
 	if authorization == nil then
+		logUtil.SetUploading(false)
 		warn("SRX WEB | web panel connectivity is off: "..tostring(problem))
 		state.Problem = problem
 		return

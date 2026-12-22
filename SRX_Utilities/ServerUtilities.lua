@@ -12,6 +12,7 @@ repeat wait() until _G.SRX_ASSETS ~= nil
 local ASSETS = _G.SRX_ASSETS
 ----------------------------------------------------------------
 local webhookUtilities = require(UTILITIES.WebhookUtilities)
+local logUtilities = require(UTILITIES.LogUtilities)
 ----------------------------------------------------------------
 local TCS = game:GetService("TextChatService")
 local TS = game:GetService("TextService")
@@ -42,6 +43,55 @@ local toolLocations = SETTINGS["ToolLocations"] or SETTINGS.GeneralSettings.Tool
 ----------------------------------------------------------------
 local cmdLogs = {}
 local MAX_LOG_ENTRIES = 500 -- command / chat logs kept in memory per server
+
+-- the web panel's moderation log. The player a command was run on is found the way the commands themselves find them, and
+-- only player arguments that name a real player (or "all") are kept as typed: the rest of what was typed gets filtered.
+local function logCommandRun(plr:Player,commandName:string,c_cmd,params,result,fromPanel:boolean?,everyone)
+	local found,typed = nil,nil
+	local keepAsTyped = {} -- [parameter name] = true
+	for _,entry in ipairs(module.GetOrderedParameters(c_cmd)) do
+		if string.lower(tostring(entry.Info.Class)) ~= "user" then continue end
+		local name = entry.Name
+		local value = params[name]
+		if typeof(value) == "Instance" then
+			keepAsTyped[name] = true
+			found = found or value
+		elseif typeof(value) == "string" and value ~= "" then
+			local text = value :: string
+			if string.lower(text) == "all" then
+				keepAsTyped[name] = true
+				continue
+			end
+			local ok,isValid,userId,targetPlayer = pcall(function()
+				return SSC_Func:Invoke("getplayer",text)
+			end)
+			if ok and isValid and (targetPlayer or tonumber(userId)) then
+				keepAsTyped[name] = true
+				found = found or targetPlayer or {UserId = tonumber(userId), Name = if string.match(text,"^%d+$") then nil else text}
+			else
+				-- not a player: only a name, which gets filtered
+				typed = typed or {Name = text}
+			end
+		end
+	end
+	local target = if everyone == nil then found or typed else nil
+	logUtilities.Command(plr,commandName,params,result,fromPanel,target,everyone,keepAsTyped)
+end
+
+-- runs a command: an error counts as the command not working (the player is told it failed) and goes to the log
+local function runCommand(c_cmd,cmd_Module:ModuleScript,params)
+	local ok,result = xpcall(c_cmd.Execute,function(err)
+		return debug.traceback(tostring(err),2)
+	end,params)
+	if ok then return result end
+	local trace = tostring(result)
+	warn("SRX ADMIN SYSTEM | "..cmd_Module.Name.." ran into an error: "..trace)
+	logUtilities.Error("Commands",cmd_Module.Name.." ran into an error: "..(string.match(trace,"^[^\n]*") or trace),{
+		Print = "never";
+		Details = {stack = trace};
+	})
+	return false
+end
 
 ----------------------------------------------------------------
 local ticketCooldownTracker = {}
@@ -228,6 +278,9 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 		if cmd and cmd_Module then
 			local c_cmd = require(cmd_Module)
 			local cmd_notif_created = false
+			-- only commands the player may use go to the web panel's log: anyone else's attempts would let any player
+			-- fill it (and send whatever they typed)
+			local shouldLog = c_cmd.SendLog and module.PlayerCanUseCommand(plr,cmd_Module)
 
 			local function commandUsesUserTarget(commandInfo)
 				if commandInfo == nil or commandInfo.Parameters == nil then return false end
@@ -328,9 +381,23 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 			local rankCheckSuccess,rankCheckResult = checkGlobalTargetRank(c_cmd,newParameters)
 			if rankCheckSuccess ~= true then
 				sendNotif(rankCheckResult)
+				if shouldLog then
+					task.defer(logCommandRun,plr,cmd_Module.Name,c_cmd,newParameters,rankCheckResult,fromPanel)
+				end
 				return
 			end
 			if applyToAllUsers then
+				-- one log entry for the whole run: once every player's has finished, or after a while for players whose
+				-- run never finishes (like ones who never spawn)
+				local everyone = {Players = 0, Worked = 0}
+				local running = 0
+				local logged = false
+				local function logEveryone()
+					if logged or not shouldLog then return end
+					logged = true
+					logCommandRun(plr,cmd_Module.Name,c_cmd,newParameters,nil,fromPanel,everyone)
+				end
+
 				for _,p in pairs(game.Players:GetChildren()) do
 					local paramClone = table.clone(newParameters)
 
@@ -338,10 +405,18 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 						paramClone[newP] = p
 					end
 
-
+					everyone.Players += 1
+					running += 1
 
 					task.defer(function()
-						execSuccess = c_cmd.Execute(paramClone)
+						execSuccess = runCommand(c_cmd,cmd_Module,paramClone)
+						if execSuccess == true then
+							everyone.Worked += 1
+						end
+						running -= 1
+						if running == 0 then
+							logEveryone()
+						end
 
 						if c_cmd.SendLog and execSuccess then
 							task.defer(function() -- notifies the server to log this command being run
@@ -357,9 +432,14 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 
 
 				end
+				task.delay(15,logEveryone)
 			else
 				task.defer(function()
-					execSuccess = c_cmd.Execute(newParameters)
+					execSuccess = runCommand(c_cmd,cmd_Module,newParameters)
+
+					if shouldLog then
+						task.defer(logCommandRun,plr,cmd_Module.Name,c_cmd,newParameters,execSuccess,fromPanel)
+					end
 
 					if c_cmd.SendLog and execSuccess then
 
@@ -647,9 +727,10 @@ module.GetDataFromDDS = function(key,datastore:DataStore)
 		task.wait(1)
 	until current_tries == attempt_limit
 	if not succeeded then
-		if SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments then
-			warn("FAILED TO RETRIEVE KEY: "..tostring(key).." FROM THE DATASTORE: "..tostring(datastore))
-		end
+		logUtilities.Error("DataStore","Couldn't read from "..tostring(datastore).." after "..attempt_limit.." tries",{
+			Print = "debug";
+			Details = {key = tostring(key)};
+		})
 	end
 	return result,succeeded
 end
@@ -672,6 +753,10 @@ module.UpdateDataInDDS = function(key,datastore:DataStore,transform:(any) -> any
 		current_tries += 1
 		task.wait(1)
 	until current_tries == attempt_limit
+	logUtilities.Error("DataStore","Couldn't update data in "..tostring(datastore).." after "..attempt_limit.." tries",{
+		Print = "never"; -- every try was printed above (with EnableDebugComments)
+		Details = {key = tostring(key)};
+	})
 	return nil,false
 end
 
@@ -698,9 +783,10 @@ module.SaveDataToDDS = function(key,datastore:DataStore,data)
 		task.wait()
 	until current_tries == attempt_limit
 	if not success then
-		if SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments then
-			warn("FAILED TO SAVE DATA FOR THE KEY: "..tostring(key).." TO THE DATASTORE: "..tostring(datastore))
-		end
+		logUtilities.Error("DataStore","Couldn't save data to "..tostring(datastore).." after "..attempt_limit.." tries",{
+			Print = "debug";
+			Details = {key = tostring(key)};
+		})
 	end
 end
 
@@ -922,6 +1008,15 @@ module.ConsumeRemoteBudget = function(plr:Player,remoteName:string,action:any):b
 
 	if limits.KickThreshold > 0 and incident.count >= limits.KickThreshold and not incident.kicked then
 		incident.kicked = true
+		-- the action is whatever the client sent, so it stays out of the log every staff member sees (the experience's
+		-- owner sees it in the spam reports)
+		logUtilities.Moderation({
+			Kind = "auto-kick";
+			Source = "system";
+			Target = plr;
+			Message = plr.Name .. " was kicked for sending too many requests to " .. remoteName;
+			Details = {remote = remoteName, count = incident.count, windowSeconds = incident.windowSeconds};
+		})
 		task.defer(function()
 			plr:Kick("You were removed from the server for sending too many requests.")
 		end)
@@ -1000,6 +1095,8 @@ module.SubmitHelpTicket = function(plr:Player,target:string,reason:string,eviden
 				task.delay(helpTicketSettings.Cooldown,function()
 					ticketCooldownTracker[plr.UserId] = false
 				end)
+
+				logUtilities.HelpTicket(plr,target,targetUID,reason,evidence,notes)
 
 				if succ2 then
 					SSC_Event:Fire("CREATEHELPREQ",targPlrObj)

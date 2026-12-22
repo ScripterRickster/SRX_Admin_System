@@ -472,16 +472,23 @@ concern, contact:
 
 _G.SRX_ADMINSYS = script
 
+-- the admin system's log (the output, and the web panel's Logs page)
+local logUtilities = require(script.SRX_Utilities.LogUtilities)
+
 -- untouched 2.0.1 copies of the customisable assets are swapped for the modern defaults (edited copies are kept);
 -- this has to happen before SRX_Client is handed to the players
 do
 	local assetUtilities = script.SRX_Utilities:FindFirstChild("AssetUtilities")
 	if assetUtilities then
-		local ok, upgraded = pcall(function()
+		local ok, upgraded, problem = pcall(function()
 			return require(assetUtilities).UpgradeStockAssets(script)
 		end)
 		if ok and typeof(upgraded) == "table" and #upgraded > 0 then
-			print("SRX | replaced unmodified 2.0.1 assets with the v3 versions: " .. table.concat(upgraded, ", "))
+			logUtilities.Info("Assets", "Replaced unmodified 2.0.1 assets with the V3 versions: " .. table.concat(upgraded, ", "))
+		end
+		if not ok or problem then
+			-- AssetUtilities has printed it already
+			logUtilities.Warn("Assets", "Couldn't upgrade the stock assets: " .. tostring(if ok then problem else upgraded), { Print = "never" })
 		end
 	end
 end
@@ -525,13 +532,36 @@ local panelAssetNames = {
 	v3 = "SRXPanelUI_V3";
 }
 
+-- the logo and name in the corner of the V3 panel and on its loading screen (PanelSettings.Branding), put on the panel's
+-- ScreenGui so it has them before anything loads
+local DEFAULT_PANEL_LOGO = "rbxthumb://type=GroupIcon&id=35835030&w=150&h=150" -- the SR Studios logo (its Roblox group's icon)
+local function applyPanelBranding(panelGui:ScreenGui)
+	local panelSettings = adminSettings.PanelSettings
+	local branding = typeof(panelSettings) == "table" and panelSettings.Branding or nil
+	if typeof(branding) ~= "table" then
+		branding = {}
+	end
+	local function text(value:any,fallback:string,maxLength:number):string
+		if typeof(value) == "number" then
+			value = tostring(value)
+		end
+		if typeof(value) ~= "string" then
+			return fallback
+		end
+		return string.sub(value,1,maxLength)
+	end
+	panelGui:SetAttribute("SRX_BRAND_LOGO",text(branding.Logo,DEFAULT_PANEL_LOGO,200))
+	panelGui:SetAttribute("SRX_BRAND_TITLE",text(branding.Title,"",40))
+	panelGui:SetAttribute("SRX_BRAND_SUBTITLE",text(branding.Subtitle,"",24))
+end
+
 do
 	local panelSettings = adminSettings.PanelSettings
 	local configuredVersion = string.lower(tostring((typeof(panelSettings) == "table" and panelSettings.UIVersion) or adminSettings.UIVersion or "v3"))
 	if configuredVersion == "v1" then
-		warn("SRX ADMIN SYSTEM | The V1 panel was discontinued in V2 and has been removed in V3, so staff now get the V2 panel. Set PanelSettings.UIVersion to \"v2\" or \"v3\" to hide this message.")
+		logUtilities.Warn("Core","The V1 panel was discontinued in V2 and has been removed in V3, so staff now get the V2 panel. Set PanelSettings.UIVersion to \"v2\" or \"v3\" to hide this message.")
 	elseif configuredVersion ~= "v2" and configuredVersion ~= "v3" then
-		warn("SRX ADMIN SYSTEM | PanelSettings.UIVersion \""..configuredVersion.."\" is not valid (use \"v2\" or \"v3\"); the V3 panel is used.")
+		logUtilities.Warn("Core","PanelSettings.UIVersion \""..configuredVersion.."\" is not valid (use \"v2\" or \"v3\"); the V3 panel is used.")
 	end
 
 	local leftoverV1Panel = assets:FindFirstChild("SRXPanelUI")
@@ -584,7 +614,7 @@ local function subscribeToTopic(topic:string,callback:(any) -> ())
 			MS:SubscribeAsync(topic,callback)
 		end)
 		if not succ then
-			warn("SRX ADMIN SYSTEM | could not subscribe to "..topic.."; cross-server features may not work: "..tostring(err))
+			logUtilities.Warn("Core","Couldn't subscribe to "..topic.."; cross-server features may not work: "..tostring(err))
 		end
 	end)
 end
@@ -751,6 +781,7 @@ local function openAdminPanel(plr:Player,startClosed:boolean?)
 
 	if currPanel == nil then
 		local newAdminPanel = asset:Clone()
+		applyPanelBranding(newAdminPanel)
 		newAdminPanel.Enabled = startClosed ~= true
 		newAdminPanel.Parent = plr.PlayerGui
 	else
@@ -871,7 +902,7 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			local _,serverId = webhookUtilities.getServerInfo()
 
 			return {
-				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.0.0");
+				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.1.0");
 				ServerId = serverId;
 				Rank = {Id = rID, Name = rName, Colour = rClr, CanUsePanel = canPanel == true, IsStaff = isStaff == true};
 				Permissions = {

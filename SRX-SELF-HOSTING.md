@@ -3,8 +3,8 @@
 <!-- This guide is in both the SR-Studios and SRX_Admin_System repositories. Keep the two copies the same. -->
 
 The SRX Web Panel lets you moderate a Roblox experience that uses the SRX Admin System from your browser: look up
-players, ban, unban, kick and warn them, make announcements and see your servers, kept in sync with the game. This
-guide sets up your own copy of it, for free.
+players, ban, unban, kick and warn them, make announcements, see your servers and read your game's logs, kept in sync
+with the game. This guide sets up your own copy of it, for free.
 
 > [!WARNING]
 > The SRX Web Panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run
@@ -13,7 +13,7 @@ guide sets up your own copy of it, for free.
 > experience again.
 
 Your copy runs only the panel (`npm run srx-panel`): its pages, logging in with Roblox, the game server API, the
-incident log and the files the pages use. It doesn't include the SR Studios Discord bot, logging in with Discord,
+rate-limit logs and the files the pages use. It doesn't include the SR Studios Discord bot, logging in with Discord,
 linking Discord and Roblox accounts, verification or tickets.
 
 ## What you need
@@ -66,9 +66,10 @@ In MongoDB Atlas, create a free cluster and a database user, then open **Connect
 string (`mongodb+srv://...`) with the user's password filled in. That's `mongodb`. Under **Network Access**, allow
 connections from your host (Render's free instances don't have fixed addresses, so that means `0.0.0.0/0`).
 
-Optionally, the history that only grows (infractions from your experiences and the rate-limit incident log) can go to a
-second database, like a free Azure DocumentDB cluster: put its connection string in `azuredb`. Without it, everything is
-kept in `mongodb`.
+Optionally, the history (infractions from your experiences, the entries of their Logs pages and the rate-limit logs) can
+go to a second database, like a free Azure DocumentDB cluster: put its connection string in `azuredb`. Without it,
+everything is kept in `mongodb`. The Logs pages take the most room: each experience keeps up to 30 days of entries, and
+at most 220,000 of them, so with busy games a free MongoDB Atlas cluster can fill up without the second database.
 
 ## 5. Generate an encryption key
 
@@ -89,8 +90,8 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 | `mongodb` | Yes | Your MongoDB connection string |
 | `srxencryptionkey` | Yes | The key from step 5 |
 | `PORT` | Yes | The port to listen on. Render sets it for you; elsewhere, for example `3000` |
-| `azuredb` | No | A second database for infractions and the incident log (see step 4) |
-| `srxowners` | No | Your Roblox user ID (or several, comma-separated). They can see the incident log at `<publicurl>/srx/admin` |
+| `azuredb` | No | A second database for infractions, the Logs pages and the rate-limit logs (see step 4) |
+| `srxowners` | No | Your Roblox user ID (or several, comma-separated). They can see the rate-limit logs at `<publicurl>/srx/admin` |
 | `srxencryptionkeyprevious` | No | Only while changing `srxencryptionkey`: the old key (see [Changing the encryption key](#changing-the-encryption-key)) |
 
 If a required variable is missing, the panel lists what to set and stops. Once they're all set, deploy again and open
@@ -117,6 +118,8 @@ If a required variable is missing, the panel lists what to set and stops. Once t
 5. Turn on **Allow HTTP Requests** in Game Settings > Security, and publish the game.
 
 New servers connect within a minute of starting, and your staff can log in to your panel with their Roblox accounts.
+What SRX logs in your game shows up on each experience's **Logs** page (`WebSettings.Logs` turns each kind of log on or
+off).
 
 ## Changing the encryption key
 
@@ -128,7 +131,7 @@ working:
 3. When the panel starts, it encrypts the saved Open Cloud keys again with the new key. Once its log says
    `srxencryptionkeyprevious can be removed`, remove `srxencryptionkeyprevious` and deploy again.
 
-New IP hashes use the new key straight away, so the incident log doesn't group incidents from before and after the
+New IP hashes use the new key straight away, so the rate-limit logs don't group incidents from before and after the
 change together (incidents are deleted 90 days after they last happened).
 
 If the old key leaked, anyone who also got into your database could decrypt the Open Cloud keys saved with it, so

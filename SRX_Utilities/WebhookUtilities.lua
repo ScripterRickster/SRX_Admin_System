@@ -14,6 +14,7 @@ local ASSETS = _G.SRX_ASSETS
 
 local module = {}
 
+local logUtil = require(UTILITIES.LogUtilities)
 
 ----------------------------------------------------------------
 local HTTP = game:GetService("HttpService")
@@ -81,8 +82,8 @@ elseif serverOwner ~= 0 then
 	end
 end
 
-if sOwner == "UNKNOWN SERVER OWNER" and (SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments) then
-	warn("SRX ADMIN SYSTEM  | FAILED TO GET CREATOR ID","SRX ADMIN SYSTEM || YOUR ADMIN SYSTEM MAY EXPERIENCE SOME ISSUES DUE TO ROBLOX NOT PROPERLY RETURNING THE CORRECT CREATOR ID")
+if sOwner == "UNKNOWN SERVER OWNER" then
+	logUtil.Warn("Core","Roblox didn't return the experience's creator, so the admin system may have some issues (like finding the game's owner)",{Print = "debug"})
 end
 
 local experienceName = "UNKNOWN EXPERIENCE"
@@ -603,9 +604,7 @@ module.SendLog = function(wbhkid,data)
 				return
 			end
 		end
-		if SETTINGS.EnableDebugComments or SETTINGS.GeneralSettings.EnableDebugComments then
-			warn("SRX Admin System Encountered An Error While Loggin An Action")
-		end
+		logUtil.Warn("Webhooks","Couldn't send a log to Discord through any of the WebhookProxies",{Print = "debug"})
 	end
 end
 

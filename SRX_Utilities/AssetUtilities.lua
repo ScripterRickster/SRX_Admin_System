@@ -314,6 +314,7 @@ function AssetUtilities.UpgradeStockAssets(systemScript: Instance): { string }
 	end)
 	if not ok then
 		warn("SRX | couldn't upgrade the stock assets: " .. tostring(problem))
+		return upgraded, tostring(problem)
 	end
 	return upgraded
 end
