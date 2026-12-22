@@ -119,7 +119,17 @@ local QUICK_ACTION_COUNT = 5
 local INFRACTION_RELOAD_DELAY = 1
 local TOAST_LIFETIME = 2.8
 local MAX_TOASTS = 3
-local MODERATION_COMMANDS = { "Kick", "Warn", "Ban", "Unban" }
+-- the player shortcuts in User Lookup (they all work on players in other servers too)
+local MODERATION_COMMANDS = {
+	{ Name = "Kick" },
+	{ Name = "Warn" },
+	{ Name = "Mute" },
+	{ Name = "Unmute" },
+	{ Name = "PrivateMessage", Label = "Message" },
+	{ Name = "SetRank", Label = "Set rank" },
+	{ Name = "Ban" },
+	{ Name = "Unban" },
+}
 local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
 
 -- KeyCode name -> prefix character (same mapping as the V2 panel)
@@ -4090,10 +4100,11 @@ do
 		LayoutOrder = 2,
 		Parent = actions,
 	})
-	for index, commandName in MODERATION_COMMANDS do
+	for index, shortcut in MODERATION_COMMANDS do
+		local commandName = shortcut.Name
 		LookupPage.ModerateButtons[commandName] = newButton({
 			Name = commandName,
-			Text = commandName,
+			Text = shortcut.Label or commandName,
 			Visible = false,
 			LayoutOrder = 2 + index,
 			Parent = actions,
@@ -4453,7 +4464,7 @@ end
 ----------------------------------------------------------------
 -- page: logs (chat / commands, live, newest first, capped)
 ----------------------------------------------------------------
-type LogEntry = { UserId: number?, Time: number, Text: string, Key: string, Raw: any }
+type LogEntry = { UserId: number?, Time: number, Text: string, Server: string?, Key: string, Raw: any }
 type LogRow = { Entry: LogEntry, Frame: Frame, Name: string }
 type LogTab = {
 	Id: string,
@@ -4548,6 +4559,8 @@ local function readLogEntry(raw: any): LogEntry?
 		UserId = userId,
 		Time = stamp,
 		Text = text,
+		-- commands run in another server carry that server's id
+		Server = asString(raw[4]),
 		Key = tostring(userId) .. "|" .. tostring(stamp) .. "|" .. text,
 		Raw = raw,
 	}
@@ -4649,6 +4662,9 @@ function LogsPage.CreateRow(tab: LogTab, entry: LogEntry): LogRow
 		LayoutOrder = 2,
 		Parent = heading,
 	})
+	if entry.Server then
+		newBadge("Other server", THEME.Accent, { Name = "Server", Size = UDim2.fromOffset(0, 18), LayoutOrder = 3, Parent = heading })
+	end
 	newParagraph({ Name = "Text", Text = entry.Text, TextSize = THEME.TextSize.Small, LayoutOrder = 2, Parent = column })
 
 	local row: LogRow = { Entry = entry, Frame = frame, Name = "" }

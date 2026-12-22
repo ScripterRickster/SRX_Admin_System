@@ -21,6 +21,7 @@ local playerUtil = require(UTILITIES.PlayerUtilities)
 
 module.ExecutionLevel = 1; -- rank id required to execute the command
 module.LockToRank = false; -- whether or not if it is only available to the rank put in "ExecutionLevel" | false -> any rank above the posted requirement can execute the rank | true -> only the required rank can execute the command
+module.CrossServerUse = true; -- target of this command can be in a different server (SRX runs it in the server they're in)
 
 module.CommandDescription = "Unmutes the target if they're in-game"; -- description of the command
 

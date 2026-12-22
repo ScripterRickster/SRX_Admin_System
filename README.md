@@ -17,12 +17,12 @@ Modular, configurable, and clean admin system for ROBLOX
 
 Created to replace the old SR Admin System
 
-Features (Version 3.1.0, pre-release):
+Features (Version 3.2.0, pre-release):
 - Clean, organized, and unobfuscated code
 - The standard pre-made commands
 - Modular system that can easily be utilized by other systems if required
 - Built-in clean-looking admin panel, now with the brand-new V3 panel (staff can switch between V2 and V3 from the panel's settings). It shows the SR Studios logo, or your own logo and name (`PanelSettings.Branding`), and a loading screen until its data has arrived
-- The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans and infractions from your browser, in the same theme you use in-game, with a Logs page for moderation history, help tickets, joins, chat and the admin system's own messages
+- The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans, infractions and ranks from your browser, in the same theme you use in-game, run its cross-server commands there, and see a Logs page with moderation history, help tickets, joins, chat and the admin system's own messages
 - Customizable client settings, like themes, chat prefix, and so on
 - Utilizes ROBLOX's Ban API for managing and banning users
 - Protection against players spamming the admin system's remotes, with optional Discord and web panel reports
@@ -34,7 +34,7 @@ Features (Version 3.1.0, pre-release):
 - Optional feature to include webhook-logging via Discord
 - Optional feature to include a console-like page to directly type commands into instead of using the default ROBLOX chat
 - Option to switch between having a button at the top or using a tool to open up the admin panel
-- Option to allow commands to be used across servers
+- Cross-server commands: `Ban`, `Unban`, `Kick`, `Warn`, `Mute`, `Unmute`, `PrivateMessage` and `SetRank` work on players in any of your game's servers (your own commands can too, with `CrossServerUse = true`), and the panel's command log shows the commands run in every server
 - and more stuff that I forgot about
 --------------------------------------------------------
 
@@ -45,10 +45,12 @@ Features (Version 3.1.0, pre-release):
 - **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `UpdateCheckerSettings`, `PanelSettings.AllowPlayerUIChoice`, `PanelSettings.Branding` and `WebhookSettings.SECURITY_LOGS`. Without `UpdateCheckerSettings`, the update checker is on; without `PanelSettings.Branding`, the V3 panel shows the SR Studios logo.
 - **What updates on its own.** Games that have the package's auto-updates on get the new system (`Core > SystemDefault > SRX_Admin_System`) automatically. Your `SRXAdminSettings`, `SRX_Commands`, `SRX_Loader` and `SRX_CustomizableAssets` are yours and are never replaced, so your changes to them are safe:
   - Old `Ban` commands still ban for the right length (V3 understands the seconds they pass and fixes the duration they write into infractions).
+  - Old `Kick`, `Warn`, `Mute`, `Unmute`, `PrivateMessage` and `SetRank` commands reach players in other servers too: SRX does that part itself (3.2). Give a command `CrossServerUse = false` to keep it to its own server.
   - The other command fixes below (`Kill`'s `anchor` alias, `Unview`, the parameter order of chat commands) only reach you if you copy those commands from the V3 model into your `SRX_Commands` folder.
   - The in-game look was redone for V3 (rank and frozen tags, notifications, warnings, announcements and the help ticket). If your `SRX_CustomizableAssets` still hold the untouched 2.0.1 copies, the system uses the new V3 designs instead when the server starts. Copies you edited are kept as they are; copy the V3 model's `SRX_CustomizableAssets` into your game to get the new look.
 - **Behaviour changes from bug fixes:**
   - Private server owners no longer receive the highest rank. They only get `VIPServerSettings.ServerOwnerRankId` when `VIPCommands` is on (and only if it is higher than the rank they already have). The experience owner (or the owner of the group that owns it) always gets the highest rank.
+  - Ranks from `VIPServerSettings`, and ranks given with `SetRank` inside a private server, only count in that server (3.2): commands run with them can't reach players in other servers (not even `Ban` or `Unban`), and they aren't saved, as `SaveRanks` always said.
   - Group rank binds now accept a minimum group rank (`255` or lower) as documented, as well as a specific role id (anything higher).
   - Gamepass rank binds now give the rank you mapped the gamepass to (they used to look up the gamepass id as a rank).
   - With `SaveRanks` on, only ranks given with the `SetRank` command are saved, so rank binds (groups, gamepasses, ...) stay in charge.
@@ -66,7 +68,9 @@ Features (Version 3.1.0, pre-release):
 3. Store the key. The recommended way is a secret: in the Creator Dashboard open your experience, go to **Secrets**, add a secret (for example `srx_web_key`) with the key as its value and `sr-studios.onrender.com` as the allowed domain, then set `WebSettings.ConnectionKeySecret = "srx_web_key"`. Otherwise put the key in `WebSettings.ConnectionKey` (anyone with the key can act as your game servers, so never publish it).
 4. Set `WebSettings.Enabled = true` and turn on **Allow HTTP Requests** in Game Settings > Security, then publish.
 
-Live servers then report themselves to the panel, mirror new infractions, and carry out the bans, unbans, kicks, warnings and announcements your staff make on the website. Staff can use the web panel for every experience they have panel access in, and it uses the theme they picked in-game. Optionally, the experience owner can add a Roblox Open Cloud API key (with the user restrictions and data stores permissions for the experience) on the web panel's settings page, so bans apply instantly even when no servers are running and the full ban list comes straight from Roblox.
+Live servers then report themselves to the panel, mirror new infractions, and carry out the bans, unbans, kicks, warnings, announcements, rank changes and commands your staff send from the website. Staff can use the web panel for every experience they have panel access in, and it uses the theme they picked in-game. Optionally, the experience owner can add a Roblox Open Cloud API key (with the user restrictions and data stores permissions for the experience) on the web panel's settings page, so bans apply instantly even when no servers are running and the full ban list comes straight from Roblox.
+
+Staff who can use `SetRank` can change a player's rank from their page on the web panel. Like `SetRank`, it applies straight away when the player is in a server; with `SaveRanks` on it's also kept for their next visits (or saved for later if they're not in a server), and rank binds still come first. The web panel's **Commands** page lists your cross-server commands so staff can run them from the browser, including your own ones with `CrossServerUse = true`. Those get a stand-in for the staff member as `EXECUTOR` (see `CMD_TEMPLATE`), since they aren't in the server.
 
 The web panel's **Logs** page shows what your servers log, kept for 30 days and filterable by kind, player, server and text:
 
@@ -79,7 +83,7 @@ Every kind is on by default. Turn any of them off in `WebSettings.Logs`; without
 The web panel rate limits every request. Games and users that keep hitting the limits are blocked for a while and logged for the SR Studios team.
 
 > [!WARNING]
-> The web panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, the web panel will be removed from the SR Studios website and offered as a paid service instead. You can already host your own copy for free (see below), and switching later only means changing `WebSettings.BaseUrl` and reconnecting your experience.
+> The web panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, the web panel will be removed from the SR Studios website, and a paid service might be offered in its place. You can already host your own copy for free (see below), and switching later only means changing `WebSettings.BaseUrl` and reconnecting your experience.
 
 ## Hosting the web panel yourself
 

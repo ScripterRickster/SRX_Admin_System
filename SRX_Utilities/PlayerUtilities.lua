@@ -420,16 +420,20 @@ module.SetupPlayer = function(plr:Player)
 
 			-------------------------------
 			-- PRIVATE SERVER OWNER
-			-- only gets the configured VIP rank, and only when that is higher than the rank they already have
+			-- only gets the configured VIP rank, and only when that is higher than the rank they already have. That rank
+			-- only counts in their server (SRX_LOCAL_RANK), so it never reaches players in other servers.
+			local localRank = false
 			if game.PrivateServerId ~= "" and game.PrivateServerOwnerId ~= 0 and plr.UserId == game.PrivateServerOwnerId and plr.UserId ~= gameOwnerId then
 				local vipsettings = SETTINGS.VIPServerSettings or SETTINGS.GeneralSettings.VIPServerSettings
 				if typeof(vipsettings) == "table" and vipsettings.VIPCommands then
 					local vRN,vRID,vRC,vCUP,vStaff = serverUtil.FindRank(tonumber(vipsettings.ServerOwnerRankId))
 					if vRN and vRID and (DRID == nil or vRID > DRID) then
 						DRN,DRID,DRC,DCUP,sRank = vRN,vRID,vRC,vCUP,vStaff
+						localRank = true
 					end
 				end
 			end
+			plr:SetAttribute("SRX_LOCAL_RANK",if localRank then true else nil)
 
 			-------------------------------
 			-- RANKING THE PLAYER
@@ -775,20 +779,24 @@ module.FindPlayer = function(username:string,userid:number)
 end
 
 ----------------------------------------------------------------
-module.SetPlayerRank = function(plr:Player,rank_id:number)
+-- gameWide: the rank was given from outside this server (another server or the web panel). Ranks given in a private
+-- server otherwise only count there (SRX_LOCAL_RANK) and aren't saved, as SaveRanks says.
+module.SetPlayerRank = function(plr:Player,rank_id:number,gameWide:boolean?)
 	if plr then
 
 		local rank_name,rank_id,rank_colour,can_use_panel,sRank = serverUtil.FindRank(rank_id,nil)
 		if rank_id ~= nil and rank_name ~= nil then
 			local wasStaff = plr:GetAttribute("SRX_IS_STAFF") == true
+			local localRank = gameWide ~= true and game.PrivateServerId ~= "" and game.PrivateServerOwnerId ~= 0
 
 			plr:SetAttribute("SRX_RANKID",rank_id)
 			plr:SetAttribute("SRX_RANKNAME",rank_name)
 			plr:SetAttribute("SRX_RANKCOLOUR",rank_colour)
 			plr:SetAttribute("SRX_CANUSEPANEL",can_use_panel)
 			plr:SetAttribute("SRX_IS_STAFF",sRank)
+			plr:SetAttribute("SRX_LOCAL_RANK",if localRank then true else nil)
 
-			manualRanks[plr.UserId] = rank_id
+			manualRanks[plr.UserId] = if localRank then nil else rank_id
 
 			if wasStaff and not sRank then
 				staffCount -= 1
@@ -844,6 +852,67 @@ module.SetPlayerRank = function(plr:Player,rank_id:number)
 			end)
 		end
 	end
+end
+
+-- the rank a user bind gives someone who isn't in this server (binds can name them by user id or username)
+local function userBindRank(userId:number):number?
+	local name = nil
+	for _,bind in pairs(SETTINGS.RankBinds.Users or {}) do
+		local matches = tonumber(bind[1]) == userId
+		if not matches and tonumber(bind[1]) == nil then
+			if name == nil then
+				local succ,found = pcall(function()
+					return game.Players:GetNameFromUserIdAsync(userId)
+				end)
+				name = if succ and typeof(found) == "string" then string.lower(found) else false
+			end
+			matches = name ~= false and string.lower(tostring(bind[1])) == name
+		end
+		if matches then
+			local _,rankId = serverUtil.FindRank(tonumber(bind[2]))
+			if rankId ~= nil then
+				return rankId
+			end
+		end
+	end
+	return nil
+end
+
+-- SetRank for someone who isn't in a server: with SaveRanks on, the rank is saved for their next visit (rank binds
+-- still come first when they join). Like SetRank, their rank (as far as it's known without them: a user bind, or the
+-- rank saved for them) can't be higher than actorRank, or as high with rule "lower" (RequireLowerRank on SetRank's
+-- TARGET). Returns true, or an SRX status.
+module.SaveRankForLater = function(userId:number,rankId:number,actorRank:number,rule:string?)
+	if not saveRanks then
+		return "TARGET IS NOT IN A SERVER"
+	end
+	if gameOwnerId ~= 0 and userId == gameOwnerId then
+		return "TARGET RANK IS TOO HIGH"
+	end
+	local function tooHighFor(knownRank:number?):boolean
+		return knownRank ~= nil and (knownRank > actorRank or (rule == "lower" and knownRank == actorRank))
+	end
+	if tooHighFor(userBindRank(userId)) then
+		return "TARGET RANK IS TOO HIGH"
+	end
+
+	local tooHigh = false
+	local _,updated = serverUtil.UpdateDataInDDS(tostring(userId),RankDDS,function(stored)
+		tooHigh = tooHighFor(module.DecodeSavedRank(stored))
+		if tooHigh then return nil end
+		return HTTPS:JSONEncode({RankId = rankId})
+	end)
+	if tooHigh then
+		return "TARGET RANK IS TOO HIGH"
+	end
+	if not updated then
+		return "THE RANK COULD NOT BE SAVED"
+	end
+	return true
+end
+
+module.SavesRanks = function():boolean
+	return saveRanks == true
 end
 
 ----------------------------------------------------------------

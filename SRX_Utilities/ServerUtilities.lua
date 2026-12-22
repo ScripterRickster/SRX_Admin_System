@@ -13,6 +13,7 @@ local ASSETS = _G.SRX_ASSETS
 ----------------------------------------------------------------
 local webhookUtilities = require(UTILITIES.WebhookUtilities)
 local logUtilities = require(UTILITIES.LogUtilities)
+local crossServer = require(UTILITIES.CrossServerUtilities)
 ----------------------------------------------------------------
 local TCS = game:GetService("TextChatService")
 local TS = game:GetService("TextService")
@@ -44,6 +45,182 @@ local toolLocations = SETTINGS["ToolLocations"] or SETTINGS.GeneralSettings.Tool
 local cmdLogs = {}
 local MAX_LOG_ENTRIES = 500 -- command / chat logs kept in memory per server
 
+----------------------------------------------------------------
+-- commands on players in other servers
+
+-- stock commands SRX runs on players in other servers itself (through CrossServerUtilities), by name: what to do there,
+-- and which parameter has the text to send (filtered here first). SRX_Commands belongs to the game, so older copies of
+-- these commands only know the player's own server; a command opts out with CrossServerUse = false.
+local RELAYED = {
+	kick = {Kind = "kick", Text = "REASON"},
+	warn = {Kind = "warn", Text = "REASON"},
+	mute = {Kind = "mute"},
+	unmute = {Kind = "unmute"},
+	privatemessage = {Kind = "pm", Text = "MESSAGE"},
+	setrank = {Kind = "setrank", Rank = "RANK"},
+}
+
+-- how SRX runs the command on players in other servers, and its player parameter ({Name, Info}); nil when it doesn't
+module.GetRelay = function(cmdModule:ModuleScript,info)
+	local relay = RELAYED[string.lower(cmdModule.Name)]
+	if relay == nil or typeof(info) ~= "table" or info.CrossServerUse == false or typeof(info.Parameters) ~= "table" then
+		return nil
+	end
+	if relay.Rank and info.Parameters[relay.Rank] == nil then return nil end
+	local target = nil
+	for _,entry in ipairs(module.GetOrderedParameters(info)) do
+		if string.lower(tostring(entry.Info.Class)) == "user" then
+			if target ~= nil then return nil end
+			target = entry
+		end
+	end
+	if target == nil then return nil end
+	return relay,target
+end
+
+-- whether the command can be run on players who aren't in this server
+module.IsCrossServerCommand = function(cmdModule:ModuleScript,info:any?):boolean
+	if info == nil then
+		local ok,required = pcall(require,cmdModule)
+		if not ok then return false end
+		info = required
+	end
+	if typeof(info) ~= "table" then return false end
+	return info.CrossServerUse == true or module.GetRelay(cmdModule,info) ~= nil
+end
+
+-- who runs a command, for running it somewhere else: { UserId, Name, RankId, Colour (hex) }
+module.PlayerActor = function(plr:Player)
+	local colour = plr:GetAttribute("SRX_RANKCOLOUR")
+	return {
+		UserId = plr.UserId;
+		Name = plr.Name;
+		RankId = tonumber(plr:GetAttribute("SRX_RANKID"));
+		Colour = if typeof(colour) == "Color3" then colour:ToHex() else nil;
+	}
+end
+
+local function filterAs(userId:number,text:string):string?
+	local ok,filtered = pcall(function()
+		return TS:FilterStringAsync(crossServer.Clip(text,500),userId):GetNonChatStringForBroadcastAsync()
+	end)
+	return if ok then filtered else nil
+end
+
+-- runs a relayed command (see GetRelay) on targetUserId, in whichever server they're in. actor is from PlayerActor (or
+-- the web panel). Returns what a command's Execute would: true, or an SRX status for the notification.
+module.RunRelayedCommand = function(actor,cmdModule:ModuleScript,info,parameters,targetUserId:number)
+	local relay,target = module.GetRelay(cmdModule,info)
+	if relay == nil or actor.RankId == nil then return false end
+	local data = {
+		actor = actor.UserId;
+		rank = actor.RankId;
+		rule = if target.Info.AnyRank == true then "any" elseif target.Info.RequireLowerRank == true then "lower" else "same";
+	}
+
+	if relay.Text then
+		local text = parameters[relay.Text]
+		if text ~= nil and tostring(text) ~= "" then
+			data.text = filterAs(actor.UserId,tostring(text))
+			if data.text == nil then
+				return "MESSAGE COULD NOT BE FILTERED"
+			end
+		end
+	end
+	if relay.Kind == "pm" then
+		if data.text == nil then return false end
+		data.name = actor.Name
+		data.colour = actor.Colour
+	elseif relay.Kind == "setrank" then
+		local _,rankId = module.FindRank(parameters[relay.Rank],parameters[relay.Rank])
+		if rankId == nil then return "RANK DOES NOT EXIST" end
+		if rankId >= actor.RankId then return "RANK MUST BE LOWER THAN YOURS" end
+		data.rankId = rankId
+	end
+
+	local outcome,detail = crossServer.Send(relay.Kind,targetUserId,data)
+	if outcome == "done" then
+		return true
+	elseif outcome == "failed" then
+		return detail
+	elseif outcome == "unreachable" then
+		return "COULDN'T REACH THE OTHER SERVERS"
+	elseif relay.Kind == "setrank" then
+		-- not in a server: like SetRank, the rank is kept for their next visit when SaveRanks is on
+		return require(UTILITIES.PlayerUtilities).SaveRankForLater(targetUserId,data.rankId,actor.RankId,data.rule)
+	end
+	return "TARGET IS NOT IN A SERVER"
+end
+
+-- the rank rules of commands, for each player parameter (same as in-game): by default the player's rank can't be higher
+-- than the executor's, RequireLowerRank needs it lower and AnyRank skips the check. Players who aren't in this server
+-- only count with allowCrossServer (their rank then comes from their server, or the rank saved for them), and never with
+-- serverOnly (for ranks that only count in this server), whatever the parameter allows. Returns true, or false and an
+-- SRX status.
+module.CheckTargetRanks = function(executorRankId:number?,commandInfo,givenParameters,allowCrossServer:boolean?,serverOnly:boolean?)
+	if commandInfo == nil or givenParameters == nil or typeof(commandInfo.Parameters) ~= "table" then return true end
+	local usesPlayers = false
+	for _,paramInfo in pairs(commandInfo.Parameters) do
+		if string.lower(tostring(paramInfo.Class)) == "user" then
+			usesPlayers = true
+			break
+		end
+	end
+	if not usesPlayers then return true end
+
+	if executorRankId == nil then
+		return false,"EXECUTOR RANK IS INVALID"
+	end
+
+	for paramName,paramInfo in pairs(commandInfo.Parameters) do
+		if string.lower(tostring(paramInfo.Class)) == "user" and (paramInfo.AnyRank ~= true or serverOnly) then
+			local targetValue = givenParameters[paramName]
+			if targetValue ~= nil and string.lower(tostring(targetValue)) ~= "all" then
+				local isValid,targetUserId,targetPlayer = SSC_Func:Invoke("getplayer",targetValue)
+				if not isValid or targetUserId == nil then
+					return false,"TARGET COULD NOT BE RESOLVED"
+				end
+				if targetPlayer == nil and (serverOnly or not allowCrossServer) then
+					return false,"TARGET MUST BE IN THIS SERVER"
+				end
+
+				if paramInfo.AnyRank ~= true then
+					local targetInfo = SSC_Func:Invoke("getplayerinfo",if targetPlayer then targetPlayer.UserId else targetUserId)
+					local targetRankId = tonumber(tostring(targetInfo and targetInfo.RankID))
+					if targetRankId == nil then
+						return false,"TARGET RANK COULD NOT BE RESOLVED"
+					end
+					if targetRankId > executorRankId or (paramInfo.RequireLowerRank == true and targetRankId == executorRankId) then
+						return false,"TARGET RANK IS TOO HIGH"
+					end
+				end
+			end
+		end
+	end
+
+	return true
+end
+
+-- someone who isn't in this server (on the web panel) running one of the game's own cross-server commands: their
+-- EXECUTOR is a stand-in with their UserId, Name, DisplayName and SRX rank attributes, and IsWebPanel = true
+module.WebExecutor = function(actor)
+	local rankName,rankId,rankColour,canUsePanel,isStaff = module.FindRank(actor.RankId)
+	local attributes = {
+		SRX_RANKID = rankId or actor.RankId;
+		SRX_RANKNAME = rankName;
+		SRX_RANKCOLOUR = rankColour;
+		SRX_CANUSEPANEL = canUsePanel == true;
+		SRX_IS_STAFF = isStaff == true;
+	}
+	local standIn = {UserId = actor.UserId, Name = actor.Name, DisplayName = actor.Name, IsWebPanel = true}
+	function standIn.GetAttribute(_self,attribute:string)
+		return attributes[attribute]
+	end
+	function standIn.IsA(_self,_className:string)
+		return false
+	end
+	return standIn
+end
 -- the web panel's moderation log. The player a command was run on is found the way the commands themselves find them, and
 -- only player arguments that name a real player (or "all") are kept as typed: the rest of what was typed gets filtered.
 local function logCommandRun(plr:Player,commandName:string,c_cmd,params,result,fromPanel:boolean?,everyone)
@@ -92,6 +269,7 @@ local function runCommand(c_cmd,cmd_Module:ModuleScript,params)
 	})
 	return false
 end
+module.RunCommand = runCommand
 
 ----------------------------------------------------------------
 local ticketCooldownTracker = {}
@@ -281,76 +459,12 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 			-- only commands the player may use go to the web panel's log: anyone else's attempts would let any player
 			-- fill it (and send whatever they typed)
 			local shouldLog = c_cmd.SendLog and module.PlayerCanUseCommand(plr,cmd_Module)
-
-			local function commandUsesUserTarget(commandInfo)
-				if commandInfo == nil or commandInfo.Parameters == nil then return false end
-				for _,paramInfo in pairs(commandInfo.Parameters) do
-					if string.lower(tostring(paramInfo.Class)) == "user" then
-						return true
-					end
-				end
-				return false
-			end
-
-			local function resolveTargetInfo(targetValue,allowCrossServer)
-				if targetValue == nil then return nil,nil,nil end
-
-				local isValid,targetUserId,targetPlayer = SSC_Func:Invoke("getplayer",targetValue)
-				if not isValid or targetUserId == nil then
-					return nil,nil,"TARGET COULD NOT BE RESOLVED"
-				end
-
-				if targetPlayer then
-					return SSC_Func:Invoke("getplayerinfo",targetPlayer.UserId),targetPlayer,nil
-				end
-
-				if allowCrossServer then
-					return SSC_Func:Invoke("getplayerinfo",targetUserId),nil,nil
-				end
-
-				return nil,nil,"TARGET MUST BE IN THIS SERVER"
-			end
+			-- ranks that only count in this server (VIPServerSettings, or given in a private server) never reach other servers
+			local localRank = plr:GetAttribute("SRX_LOCAL_RANK") == true
 
 			local function checkGlobalTargetRank(commandInfo,givenParameters)
-				if commandInfo == nil or givenParameters == nil then return true end
-				if commandUsesUserTarget(commandInfo) ~= true then return true end
-				local allowCrossServer = commandInfo.CrossServerUse == true
-
 				local executorRankId = tonumber(tostring(plr:GetAttribute("SRX_RANKID")))
-				if executorRankId == nil then
-					return false,"EXECUTOR RANK IS INVALID"
-				end
-
-				for paramName,paramInfo in pairs(commandInfo.Parameters) do
-					if string.lower(tostring(paramInfo.Class)) == "user" then
-						if paramInfo.AnyRank == true then
-							continue
-						end
-
-						local targetValue = givenParameters[paramName]
-						if targetValue ~= nil and string.lower(tostring(targetValue)) ~= "all" then
-							local targetInfo,_,resolveError = resolveTargetInfo(targetValue,allowCrossServer)
-							if resolveError then
-								return false,resolveError
-							end
-
-							if targetInfo == nil or targetInfo.RankID == nil then
-								return false,"TARGET RANK COULD NOT BE RESOLVED"
-							end
-
-							local targetRankId = tonumber(tostring(targetInfo and targetInfo.RankID))
-							if paramInfo.RequireLowerRank == true then
-								if targetRankId ~= nil and targetRankId >= executorRankId then
-									return false,"TARGET RANK IS TOO HIGH"
-								end
-							elseif targetRankId ~= nil and targetRankId > executorRankId then
-								return false,"TARGET RANK IS TOO HIGH"
-							end
-						end
-					end
-				end
-
-				return true
+				return module.CheckTargetRanks(executorRankId,commandInfo,givenParameters,commandInfo ~= nil and commandInfo.CrossServerUse == true,localRank)
 			end
 
 			local function sendNotif(cmdSuccess)
@@ -363,6 +477,7 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 						local logEntry = {plr.UserId,os.time(),cmd_Module.Name}
 						module.AddLogEntry(cmdLogs,logEntry)
 						module.FireToPanelUsers("newcmdlog",logEntry)
+						crossServer.ShareCommandLog(logEntry)
 					end
 					SSC_Event:Fire("updateplrcmdcount",plr,cmd_Module.Name)
 				else
@@ -378,6 +493,28 @@ module.HandleCommandExecution = function(plr:Player,params:table,fromPanel:boole
 
 
 			local execSuccess = false
+
+			-- a player in another server: SRX runs the stock commands that support it there (see GetRelay)
+			local relay,relayTarget = module.GetRelay(cmd_Module,c_cmd)
+			if relay and not applyToAllUsers and not localRank and typeof(newParameters[relayTarget.Name]) == "string" then
+				local isValid,targetUserId,targetPlayer = SSC_Func:Invoke("getplayer",newParameters[relayTarget.Name])
+				if isValid and tonumber(targetUserId) and targetPlayer == nil then
+					task.defer(function()
+						if module.PlayerCanUseCommand(plr,cmd_Module) and module.CheckCommandRequirements(c_cmd.Parameters,newParameters) then
+							execSuccess = module.RunRelayedCommand(module.PlayerActor(plr),cmd_Module,c_cmd,newParameters,tonumber(targetUserId))
+						end
+						if shouldLog then
+							task.defer(logCommandRun,plr,cmd_Module.Name,c_cmd,newParameters,execSuccess,fromPanel)
+						end
+						if c_cmd.SendLog and execSuccess == true then
+							task.defer(module.LogCommand,cmd_Module,newParameters)
+						end
+						sendNotif(execSuccess)
+					end)
+					return
+				end
+			end
+
 			local rankCheckSuccess,rankCheckResult = checkGlobalTargetRank(c_cmd,newParameters)
 			if rankCheckSuccess ~= true then
 				sendNotif(rankCheckResult)
@@ -540,7 +677,7 @@ module.GetCommandInformation = function(cmd)
 	if targCMD then
 		local rCMD = require(targCMD)
 
-		return rCMD.CommandDescription,rCMD.Parameters,rCMD.CrossServerUse
+		return rCMD.CommandDescription,rCMD.Parameters,module.IsCrossServerCommand(targCMD,rCMD)
 	else 
 		return nil
 	end
@@ -571,6 +708,12 @@ module.PlayerCanUseCommand = function(plr:Player,cmd)
 
 	if cmdInfo == nil or rankId == nil then return false end
 
+	return module.RankCanUseCommand(rankId,cmdInfo)
+end
+
+-- whether someone with rankId may use the command (cmdInfo is what the command module returns)
+module.RankCanUseCommand = function(rankId:number?,cmdInfo):boolean
+	if rankId == nil or typeof(cmdInfo) ~= "table" then return false end
 	if cmdInfo.ExecutableCommand ~= false and cmdInfo.ExecutionLevel ~= nil then
 		if cmdInfo.LockToRank then
 			if rankId == cmdInfo.ExecutionLevel then
@@ -584,6 +727,12 @@ module.PlayerCanUseCommand = function(plr:Player,cmd)
 	end
 
 	return false
+end
+
+-- a command by its exact name (not an alias or part of it)
+module.GetCommandModule = function(name:any):ModuleScript?
+	if typeof(name) ~= "string" then return nil end
+	return allCMDS[string.lower(name)]
 end
 
 module.GetAllPlayerUsableCommands = function(plr:Player)
@@ -628,7 +777,7 @@ module.GetCommandCatalog = function(plr:Player)
 			table.insert(catalog,{
 				Name = cmdModule.Name;
 				Description = info.CommandDescription or "";
-				CrossServer = info.CrossServerUse == true;
+				CrossServer = module.IsCrossServerCommand(cmdModule,info);
 				Aliases = aliases;
 				Parameters = parameters;
 			})
@@ -911,6 +1060,15 @@ module.AddLogEntry = function(logList:{any},entry)
 		table.remove(logList,1)
 	end
 end
+
+-- commands logged in other servers join this server's command log, marked with the server they were run in
+crossServer.OnCommandLog(function(entry,fromServer)
+	local userId,stamp,commandName = tonumber(entry[1]),tonumber(entry[2]),entry[3]
+	if userId == nil or stamp == nil or typeof(commandName) ~= "string" then return end
+	local logEntry = {userId,stamp,string.sub(tostring(commandName),1,50),string.sub(tostring(fromServer),1,8)}
+	module.AddLogEntry(cmdLogs,logEntry)
+	module.FireToPanelUsers("newcmdlog",logEntry)
+end)
 
 -- logs and other staff-only panel updates are only sent to players who can open the panel
 module.FireToPanelUsers = function(action:string,...)

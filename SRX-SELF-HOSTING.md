@@ -3,14 +3,14 @@
 <!-- This guide is in both the SR-Studios and SRX_Admin_System repositories. Keep the two copies the same. -->
 
 The SRX Web Panel lets you moderate a Roblox experience that uses the SRX Admin System from your browser: look up
-players, ban, unban, kick and warn them, make announcements, see your servers and read your game's logs, kept in sync
-with the game. This guide sets up your own copy of it, for free.
+players, ban, unban, kick and warn them, change their ranks, run your cross-server commands, make announcements, see
+your servers and read your game's logs, kept in sync with the game. This guide sets up your own copy of it, for free.
 
 > [!WARNING]
 > The SRX Web Panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run
-> out, the web panel will be removed from the SR Studios website and offered as a paid service instead. Hosting your own
-> copy keeps it free for you, and moving to it later only means changing `WebSettings.BaseUrl` and connecting your
-> experience again.
+> out, the web panel will be removed from the SR Studios website, and a paid service might be offered in its place.
+> Hosting your own copy keeps it free for you, and moving to it later only means changing `WebSettings.BaseUrl` and
+> connecting your experience again.
 
 Your copy runs only the panel (`npm run srx-panel`): its pages, logging in with Roblox, the game server API, the
 rate-limit logs and the files the pages use. It doesn't include the SR Studios Discord bot, logging in with Discord,

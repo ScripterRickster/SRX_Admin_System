@@ -24,6 +24,7 @@ local EVENTS = _G.SRX_EVENTS
 local playerUtil = require(UTILITIES.PlayerUtilities)
 local serverUtil = require(UTILITIES.ServerUtilities)
 local logUtil = require(UTILITIES.LogUtilities)
+local crossServer = require(UTILITIES.CrossServerUtilities)
 ----------------------------------------------------------------
 local HttpService = game:GetService("HttpService")
 local MessagingService = game:GetService("MessagingService")
@@ -55,6 +56,8 @@ local MAX_STAFF_PER_REQUEST = 100
 local MAX_REMOVED_PER_REQUEST = 500
 -- errors that mean "try again later" rather than "this will never work"
 local RETRYABLE_ERRORS = {rate_limited = true, paused = true, budget = true, network_error = true, server_error = true}
+-- the web panel's actions this version can run (sent with the config, so the panel only offers these)
+local WEB_ACTIONS = {"ban","unban","kick","warn","announce","lookup","deleteInfraction","setRank","command"}
 
 local jobId = game.JobId ~= "" and game.JobId or "studio"
 
@@ -67,7 +70,7 @@ local function getWebSettings()
 end
 
 local function getVersion()
-	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.1.0")
+	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.2.0")
 end
 
 local function clamp(value,minimum,maximum,default)
@@ -292,12 +295,29 @@ local function buildConfig()
 		if cmd:IsA("ModuleScript") then
 			local succ,info = pcall(require,cmd)
 			if succ and typeof(info) == "table" and info.ExecutableCommand ~= false and tonumber(info.ExecutionLevel) ~= nil then
-				table.insert(commands,{
+				local entry = {
 					name = cmd.Name;
 					level = tonumber(info.ExecutionLevel);
 					lockToRank = info.LockToRank == true;
-					crossServer = info.CrossServerUse == true;
-				})
+					crossServer = serverUtil.IsCrossServerCommand(cmd,info);
+				}
+				-- the web panel can run cross-server commands, so it gets what they take
+				if entry.crossServer then
+					entry.description = string.sub(tostring(info.CommandDescription or ""),1,200)
+					entry.params = {}
+					for _,parameter in ipairs(serverUtil.GetOrderedParameters(info)) do
+						if #entry.params >= 12 then break end
+						table.insert(entry.params,{
+							name = string.sub(tostring(parameter.Name),1,32);
+							description = string.sub(tostring(parameter.Info.Description or ""),1,200);
+							required = parameter.Info.Required == true;
+							user = string.lower(tostring(parameter.Info.Class)) == "user";
+							requireLower = parameter.Info.RequireLowerRank == true;
+							anyRank = parameter.Info.AnyRank == true;
+						})
+					end
+				end
+				table.insert(commands,entry)
 			end
 		end
 	end
@@ -343,6 +363,8 @@ local function buildConfig()
 		defaultPanelVersion = playerUtil.GetDefaultPanelVersion();
 		datastoreName = tostring(SETTINGS.DatastoreName or (SETTINGS.DatastoreSettings and SETTINGS.DatastoreSettings.DatastoreName) or "");
 		excludeAltsInBans = banSettings.ExcludeAltsInBans == true;
+		actions = WEB_ACTIONS;
+		saveRanks = playerUtil.SavesRanks();
 	}
 end
 
@@ -737,6 +759,141 @@ actionHandlers.lookup = function(targetId:number)
 	return true,{banned = banInfo ~= nil and banInfo.Banned == true, ban = ban, infractions = list}
 end
 
+-- the staff member behind an action, for the actions that run like their commands. The web panel sends their rank.
+local function webActor(action,params)
+	local actor = typeof(action) == "table" and typeof(action.actor) == "table" and action.actor or {}
+	local rankId = tonumber(params.actorRankId)
+	local _,_,colour = serverUtil.FindRank(rankId)
+	return {
+		UserId = tonumber(actor.userId);
+		Name = if typeof(actor.username) == "string" then string.sub(actor.username,1,32) else "Staff";
+		RankId = rankId;
+		Colour = if typeof(colour) == "Color3" then colour:ToHex() else nil;
+	}
+end
+
+-- SRX statuses as the web panel shows them
+local WEB_PROBLEMS = {
+	["TARGET RANK IS TOO HIGH"] = "Their rank is too high to change.";
+	["RANK MUST BE LOWER THAN YOURS"] = "The new rank must be lower than yours.";
+	["RANK DOES NOT EXIST"] = "That rank doesn't exist in this game.";
+	["TARGET RANK COULD NOT BE RESOLVED"] = "Their rank couldn't be worked out.";
+	["THE RANK COULD NOT BE SAVED"] = "Their rank couldn't be saved. Try again in a bit.";
+	["COULDN'T REACH THE OTHER SERVERS"] = "The game servers couldn't reach each other. Try again in a bit.";
+}
+
+-- like the SetRank command, wherever they are: straight away when they're in a server, otherwise saved for their next
+-- visit when SaveRanks is on
+actionHandlers.setrank = function(targetId:number,params,actorId:number,action)
+	local actor = webActor(action,params)
+	local rankName,rankId = serverUtil.FindRank(tonumber(params.rankId))
+	if rankId == nil then
+		return false,WEB_PROBLEMS["RANK DOES NOT EXIST"]
+	end
+	if actor.RankId == nil then
+		return false,"the action is missing the staff member's rank"
+	end
+	if rankId >= actor.RankId then
+		return false,WEB_PROBLEMS["RANK MUST BE LOWER THAN YOURS"]
+	end
+	-- the game's SetRank decides whether staff of the same rank can change each other's ranks (RequireLowerRank on its
+	-- player parameter), even when it's kept out of other servers
+	local rule = "same"
+	local setRank = serverUtil.GetCommandModule("SetRank")
+	if setRank then
+		local ok,info = pcall(require,setRank)
+		if ok and typeof(info) == "table" and typeof(info.Parameters) == "table" then
+			for _,parameter in pairs(info.Parameters) do
+				if typeof(parameter) == "table" and string.lower(tostring(parameter.Class)) == "user" and parameter.RequireLowerRank == true then
+					rule = "lower"
+				end
+			end
+		end
+	end
+
+	local outcome,detail = crossServer.Send("setrank",targetId,{actor = actorId, rank = actor.RankId, rule = rule, rankId = rankId})
+	if outcome == "done" then
+		return true,{rankId = rankId, rankName = rankName, where = "server"}
+	elseif outcome == "failed" then
+		return false,WEB_PROBLEMS[detail] or tostring(detail)
+	elseif outcome == "unreachable" then
+		return false,WEB_PROBLEMS["COULDN'T REACH THE OTHER SERVERS"]
+	end
+	if not playerUtil.SavesRanks() then
+		return false,"They're not in a server, and SaveRanks is off, so their rank can't be kept until they join one."
+	end
+	local saved = playerUtil.SaveRankForLater(targetId,rankId,actor.RankId,rule)
+	if saved == true then
+		return true,{rankId = rankId, rankName = rankName, where = "saved"}
+	end
+	return false,WEB_PROBLEMS[saved] or tostring(saved)
+end
+
+-- the commands the web panel has its own actions for
+local DEDICATED_COMMANDS = {ban = true, unban = true, kick = true, warn = true, setrank = true}
+
+-- one of the game's cross-server commands: the stock ones SRX runs in the player's server, and the game's own
+-- (CrossServerUse) with a stand-in for the staff member as EXECUTOR (see ServerUtilities.WebExecutor)
+actionHandlers.command = function(targetId:number?,params,actorId:number,action)
+	local cmdModule = serverUtil.GetCommandModule(params.command)
+	if cmdModule == nil then
+		return false,"this game has no "..tostring(params.command).." command"
+	end
+	local info = require(cmdModule)
+	if typeof(info) ~= "table" or info.ExecutableCommand == false or not serverUtil.IsCrossServerCommand(cmdModule,info) then
+		return false,cmdModule.Name.." can't be run from the web panel"
+	end
+	if DEDICATED_COMMANDS[string.lower(cmdModule.Name)] then
+		return false,cmdModule.Name.." has its own place on the web panel"
+	end
+	local actor = webActor(action,params)
+	actor.UserId = actorId
+	if not serverUtil.RankCanUseCommand(actor.RankId,info) then
+		return false,"your rank can't run "..cmdModule.Name
+	end
+
+	local args = typeof(params.args) == "table" and params.args or {}
+	local parameters = {}
+	for name,paramInfo in pairs(info.Parameters or {}) do
+		local value = args[name]
+		if typeof(value) == "number" then
+			value = tostring(value)
+		end
+		if typeof(value) == "string" and value ~= "" then
+			if typeof(paramInfo) == "table" and string.lower(tostring(paramInfo.Class)) == "user" and string.lower(value) == "all" then
+				return false,"commands from the web panel can't be run on everyone"
+			end
+			parameters[name] = string.sub(value,1,400)
+		end
+	end
+	if not serverUtil.CheckCommandRequirements(info.Parameters or {},parameters) then
+		return false,"the command is missing something it needs"
+	end
+
+	local result = false
+	local relay,target = serverUtil.GetRelay(cmdModule,info)
+	if relay then
+		-- the player's server checks the rank rules with their live rank
+		local userId = tonumber(parameters[target.Name]) or targetId
+		if userId == nil then
+			return false,"the command is missing its target"
+		end
+		result = serverUtil.RunRelayedCommand(actor,cmdModule,info,parameters,userId)
+	else
+		-- the same rank rules as in-game, with the players' live (or saved) ranks
+		local allowed,problem = serverUtil.CheckTargetRanks(actor.RankId,info,parameters,true)
+		if not allowed then
+			return false,problem
+		end
+		parameters.EXECUTOR = serverUtil.WebExecutor(actor)
+		result = serverUtil.RunCommand(info,cmdModule,parameters)
+	end
+	if result == true then
+		return true,nil
+	end
+	return false,if typeof(result) == "string" then result else "FAILURE"
+end
+
 local function rememberOutcome(actionId:string,outcome)
 	if actionOutcomes[actionId] == nil then
 		table.insert(actionOutcomeOrder,actionId)
@@ -796,10 +953,10 @@ local function processAction(action)
 
 	if handler == nil then
 		errorMessage = "this SRX version does not support '"..actionType.."' actions"
-	elseif actorId == nil or (targetId == nil and actionType ~= "announce") then
+	elseif actorId == nil or (targetId == nil and actionType ~= "announce" and actionType ~= "command") then
 		errorMessage = "the action is missing its target or staff member"
 	else
-		local succ,handlerOk,handlerResult = pcall(handler,targetId,params,actorId)
+		local succ,handlerOk,handlerResult = pcall(handler,targetId,params,actorId,action)
 		if not succ then
 			errorMessage = tostring(handlerOk)
 		elseif handlerOk then

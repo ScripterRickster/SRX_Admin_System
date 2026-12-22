@@ -207,7 +207,7 @@ module.PanelSettings = {
 	
 	UpdateLog = { -- update log description area
 		Enabled = true; -- whether to show the update log inside of the admin panel
-		Text = "SRX Admin V3.1 🔥 | Logs on the SRX web panel, your own logo on the V3 panel and a loading screen"; -- description for the update log - supports richtext
+		Text = "SRX Admin V3.2 🔥 | Commands reach players in any server, and ranks and commands on the SRX web panel"; -- description for the update log - supports richtext
 	};
 	
 	CommandConsoleSettings = { -- settings for the built-in command console
@@ -235,13 +235,13 @@ module.PanelSettings = {
 
 
 
-module.WebSettings = { -- the SRX web panel: manage bans, infractions and more for this experience from your browser || https://sr-studios.onrender.com/srx
+module.WebSettings = { -- the SRX web panel: manage bans, infractions, ranks and more for this experience from your browser || https://sr-studios.onrender.com/srx
 	-- 1. Log in on the web panel with the Roblox account that owns this experience (or owns the group that owns it) and connect the experience
 	-- 2. Put the connection key it shows you below (or, better, in a secret - see ConnectionKeySecret)
 	-- 3. Turn on "Allow HTTP Requests" in Game Settings > Security
 	-- NOTE: the web panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, it will be
-	-- removed from the SR Studios website and offered as a paid service instead. You can host your own copy for free - see "Hosting the web panel
-	-- yourself" in the README (https://github.com/ScripterRickster/SRX_Admin_System#hosting-the-web-panel-yourself)
+	-- removed from the SR Studios website, and a paid service might be offered in its place. You can host your own copy for free - see "Hosting
+	-- the web panel yourself" in the README (https://github.com/ScripterRickster/SRX_Admin_System#hosting-the-web-panel-yourself)
 	Enabled = false; -- whether this experience talks to the web panel
 	ConnectionKey = ""; -- the connection key from the web panel ("srxk_...") || anyone with this key can act as your game servers, so never share it or put it in a public place file
 	ConnectionKeySecret = ""; -- recommended instead of ConnectionKey: the name of a secret in your experience's Secrets Store (Creator Dashboard > Secrets) that holds the key, restricted to the web panel's domain

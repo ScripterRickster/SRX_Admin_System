@@ -22,7 +22,7 @@ local playerUtil = require(UTILITIES.PlayerUtilities)
 module.ExecutableCommand = false; -- whether you can actually even use this command or not || this parameter is not required
 module.ExecutionLevel = 0; -- rank id required to execute the command
 module.LockToRank = false; -- whether or not if it is only available to the rank put in "ExecutionLevel" | false -> any rank above the posted requirement can execute the rank | true -> only the required rank can execute the command
-module.CrossServerUse = false; -- target of this command can be in a different server
+module.CrossServerUse = false; -- true: the target can be in a different server (or offline), so Execute gets their name or user id instead of their Player. Staff can then also run it from the web panel's Commands tab, where EXECUTOR is a stand-in with UserId, Name, DisplayName, IsWebPanel = true and the SRX rank attributes (anything that needs them in the server, like their character, isn't there)
 
 module.CommandDescription = ""; -- description of the command
 
@@ -35,7 +35,7 @@ module.Parameters = {
 		Class = "classType" -- to make it easier to identify parameters || NOT REQUIRED TO INCLUDE THIS IN EACH PARAMETER || THIS IS REQUIRED IF YOU HAVE A "PLAYER" PARAMETER, WHERE Class = "User"
 		LayoutOrder = 0; -- for where this parameter appears on the list of parameters that get shown || NOT REQUIRED TO INCLUDE THIS
 		AnyRank = true; -- can be used on anybody -> ignores rank checks || OPTIONAL PARAMETER
-		RequiresLowerRank = true; -- target user's rank must explicitly be lower than the executor's rank || OPTIONAL PARAMETER
+		RequireLowerRank = true; -- target user's rank must explicitly be lower than the executor's rank || OPTIONAL PARAMETER
 	}
 	
 	]]

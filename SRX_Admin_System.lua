@@ -524,6 +524,7 @@ local serverUtilities = require(utilities.ServerUtilities)
 local webhookUtilities = require(utilities.WebhookUtilities)
 local webUtilities = require(utilities.WebUtilities)
 local updateUtilities = require(utilities.UpdateUtilities)
+local crossServerUtilities = require(utilities.CrossServerUtilities)
 ----------------------------------------------------------------
 
 -- V1 was discontinued in V2 and is removed in V3: games still set to "v1" are moved onto the V2 panel
@@ -902,7 +903,7 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			local _,serverId = webhookUtilities.getServerInfo()
 
 			return {
-				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.1.0");
+				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.2.0");
 				ServerId = serverId;
 				Rank = {Id = rID, Name = rName, Colour = rClr, CanUsePanel = canPanel == true, IsStaff = isStaff == true};
 				Permissions = {
@@ -1095,6 +1096,7 @@ for _,v in pairs(game.Players:GetChildren()) do
 	task.spawn(plrUtilities.SetupPlayer,v)
 end
 
+task.spawn(crossServerUtilities.Start)
 task.spawn(webUtilities.Start)
 task.spawn(updateUtilities.Start)
 
