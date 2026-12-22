@@ -2049,7 +2049,10 @@ local function readUpdate(raw: any): { [string]: any }?
 		Name = asString(raw.Name),
 		Url = asString(raw.Url) or "",
 		PublishedAt = asString(raw.PublishedAt),
+		PreRelease = raw.PreRelease == true and latest ~= nil,
 		UpdateAvailable = raw.UpdateAvailable == true and latest ~= nil,
+		-- this game runs a newer version than any release
+		Ahead = raw.Ahead == true and latest ~= nil,
 		CheckedAt = asNumber(raw.CheckedAt),
 		NotificationsAllowed = raw.NotificationsAllowed == true,
 		NotificationsEnabled = raw.NotificationsEnabled == true,
@@ -2670,9 +2673,10 @@ function HomePage.RenderRelease()
 	HomePage.ReleaseCard.Visible = true
 	HomePage.ReleaseBadge.Text = "SRX " .. latest
 	HomePage.ReleaseText.Text = string.format(
-		"<b>SRX %s</b> is out, and this game runs <b>%s</b>. To install it, update the SRX package in Studio "
+		"<b>SRX %s</b>%s is out, and this game runs <b>%s</b>. To install it, update the SRX package in Studio "
 			.. "(or get the new model from the GitHub release) and publish the game.",
 		escapeRichText(latest),
+		if update.PreRelease then " (a pre-release)" else "",
 		escapeRichText(if update.Current ~= "" then update.Current else "an older version")
 	)
 
@@ -5332,11 +5336,17 @@ function SettingsPage.RenderAbout()
 	if update.Latest == nil then
 		latestLabel.Text = "Checking for updates…"
 		latestLabel.TextColor3 = THEME.Muted
-	elseif update.UpdateAvailable then
-		latestLabel.Text = update.Latest .. " (update available)"
+		return
+	end
+	local latest = update.Latest .. (if update.PreRelease then " pre-release" else "")
+	if update.UpdateAvailable then
+		latestLabel.Text = latest .. " (update available)"
 		latestLabel.TextColor3 = THEME.Accent
+	elseif update.Ahead then
+		latestLabel.Text = latest .. " (this game is newer)"
+		latestLabel.TextColor3 = THEME.Text
 	else
-		latestLabel.Text = update.Latest .. " (up to date)"
+		latestLabel.Text = latest .. " (up to date)"
 		latestLabel.TextColor3 = THEME.Text
 	end
 end

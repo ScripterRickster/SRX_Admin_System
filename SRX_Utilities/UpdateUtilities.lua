@@ -2,6 +2,8 @@
 	Update checker: compares this game's SRX version with the latest release on GitHub and tells the game's owner when
 	there's a newer one (UpdateCheckerSettings in SRXAdminSettings).
 
+	- Games on a full release only hear about full releases. Games running something newer than the latest full release
+	  (a pre-release) also hear about newer pre-releases.
 	- The owner gets a notification when they join (unless they turned update notifications off in the V3 panel), and
 	  the V3 panel shows them an update card. Nobody else sees any of it.
 	- A server only asks GitHub while the owner is in it, at most every few hours, because GitHub allows few requests
@@ -25,14 +27,17 @@ local module = {}
 
 ----------------------------------------------------------------
 
-local LATEST_RELEASE_API = "https://api.github.com/repos/ScripterRickster/SRX_Admin_System/releases/latest"
-local RELEASES_PAGE = "https://github.com/ScripterRickster/SRX_Admin_System/releases/latest"
+-- the newest releases, pre-releases included, so one request finds both the latest full release and the latest pre-release
+local RELEASES_API = "https://api.github.com/repos/ScripterRickster/SRX_Admin_System/releases?per_page=10"
+local RELEASES_PAGE = "https://github.com/ScripterRickster/SRX_Admin_System/releases"
 local CHECK_EVERY = 6 * 60 * 60
 local RETRY_AFTER_FAILURE = 30 * 60
 -- how long to wait for a joining owner's saved settings before going ahead without them
 local SETTINGS_WAIT = 60
 
-local latestRelease = nil -- { Version, Name, Url, PublishedAt } from the last successful check
+-- from the last successful check: the highest full release (Stable) and the highest release of any kind (Newest), each
+-- { Version, Parts, Name, Url, PublishedAt, PreRelease }
+local releases = nil
 local checkedAt,failedAt = nil,nil
 local checking = false
 local notifiedVersion = {} -- [userId] = the version they were already told about in this server
@@ -83,10 +88,30 @@ end
 
 ----------------------------------------------------------------
 
-local function fetchLatestRelease()
+-- one release from GitHub's list, or nil for drafts and tags without a version number
+local function readRelease(raw:any)
+	if typeof(raw) ~= "table" or typeof(raw.tag_name) ~= "string" or raw.draft == true then
+		return nil
+	end
+	local version = (string.gsub(raw.tag_name,"^[vV]",""))
+	local parts = parseVersion(version)
+	if parts == nil then
+		return nil
+	end
+	return {
+		Version = version;
+		Parts = parts;
+		Name = typeof(raw.name) == "string" and raw.name ~= "" and raw.name or raw.tag_name;
+		Url = typeof(raw.html_url) == "string" and raw.html_url or RELEASES_PAGE;
+		PublishedAt = typeof(raw.published_at) == "string" and raw.published_at or nil;
+		PreRelease = raw.prerelease == true;
+	}
+end
+
+local function fetchReleases()
 	local succ,response = pcall(function()
 		return HttpService:RequestAsync({
-			Url = LATEST_RELEASE_API;
+			Url = RELEASES_API;
 			Method = "GET";
 			Headers = {["Accept"] = "application/vnd.github+json"};
 		})
@@ -98,19 +123,43 @@ local function fetchLatestRelease()
 		return nil,"GitHub responded with "..tostring(response.StatusCode)
 	end
 
-	local decoded,release = pcall(function()
+	local decoded,list = pcall(function()
 		return HttpService:JSONDecode(response.Body)
 	end)
-	if not decoded or typeof(release) ~= "table" or typeof(release.tag_name) ~= "string" or release.draft or release.prerelease then
+	if not decoded or typeof(list) ~= "table" then
 		return nil,"GitHub sent an unexpected response"
 	end
 
-	return {
-		Version = (string.gsub(release.tag_name,"^[vV]",""));
-		Name = typeof(release.name) == "string" and release.name ~= "" and release.name or release.tag_name;
-		Url = typeof(release.html_url) == "string" and release.html_url or RELEASES_PAGE;
-		PublishedAt = typeof(release.published_at) == "string" and release.published_at or nil;
-	},nil
+	-- the highest versions, not the most recent releases, so a fix for an older version never counts as the latest
+	local found = {}
+	for _,raw in ipairs(list) do
+		local release = readRelease(raw)
+		if release then
+			if not release.PreRelease and (found.Stable == nil or isNewer(release.Parts,found.Stable.Parts)) then
+				found.Stable = release
+			end
+			if found.Newest == nil or isNewer(release.Parts,found.Newest.Parts) then
+				found.Newest = release
+			end
+		end
+	end
+	if found.Newest == nil then
+		return nil,"there are no releases on GitHub yet"
+	end
+	return found,nil
+end
+
+-- the release a game on `currentParts` is compared with: games running something newer than the latest full release
+-- are on a pre-release, so newer pre-releases count for them too
+local function releaseFor(currentParts:{number}?)
+	if releases == nil then
+		return nil
+	end
+	local stable = releases.Stable
+	if stable == nil or (currentParts ~= nil and isNewer(currentParts,stable.Parts)) then
+		return releases.Newest
+	end
+	return stable
 end
 
 -- asks GitHub unless it was asked recently (or another check is already running)
@@ -127,11 +176,11 @@ local function checkForUpdate()
 	if failedAt and now - failedAt < RETRY_AFTER_FAILURE then return end
 
 	checking = true
-	local release,problem = fetchLatestRelease()
+	local found,problem = fetchReleases()
 	checking = false
 
-	if release then
-		latestRelease = release
+	if found then
+		releases = found
 		checkedAt = os.time()
 		failedAt = nil
 	else
@@ -152,15 +201,18 @@ module.GetUpdateInfo = function(plr:Player?)
 
 	local current = module.GetCurrentVersion()
 	local currentParts = parseVersion(current)
-	local latestParts = latestRelease and parseVersion(latestRelease.Version)
+	local latest = releaseFor(currentParts)
 
 	return {
 		Current = current;
-		Latest = latestRelease and latestRelease.Version or nil;
-		Name = latestRelease and latestRelease.Name or nil;
-		Url = latestRelease and latestRelease.Url or RELEASES_PAGE;
-		PublishedAt = latestRelease and latestRelease.PublishedAt or nil;
-		UpdateAvailable = currentParts ~= nil and latestParts ~= nil and isNewer(latestParts,currentParts);
+		Latest = latest and latest.Version or nil;
+		Name = latest and latest.Name or nil;
+		Url = latest and latest.Url or RELEASES_PAGE;
+		PublishedAt = latest and latest.PublishedAt or nil;
+		PreRelease = latest ~= nil and latest.PreRelease;
+		UpdateAvailable = currentParts ~= nil and latest ~= nil and isNewer(latest.Parts,currentParts);
+		-- this game runs a version that isn't out yet
+		Ahead = currentParts ~= nil and latest ~= nil and isNewer(currentParts,latest.Parts);
 		CheckedAt = checkedAt;
 		-- whether the game allows update notifications at all, and whether this owner wants them
 		NotificationsAllowed = updateSettings.NotifyOwner;
@@ -178,7 +230,7 @@ local function sendUpdateInfo(plr:Player)
 	if info.UpdateAvailable and info.NotificationsAllowed and info.NotificationsEnabled and notifiedVersion[plr.UserId] ~= info.Latest then
 		notifiedVersion[plr.UserId] = info.Latest
 		CSC_Event:FireClient(plr,"NOTIFICATION","SRX UPDATE AVAILABLE",
-			"SRX "..tostring(info.Latest).." is out (this game runs "..tostring(info.Current).."). Update the SRX package in Studio and publish to get it.")
+			"SRX "..tostring(info.Latest)..(if info.PreRelease then " (pre-release)" else "").." is out (this game runs "..tostring(info.Current).."). Update the SRX package in Studio (or get the model from the GitHub release) and publish to get it.")
 	end
 end
 
