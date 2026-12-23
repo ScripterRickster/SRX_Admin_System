@@ -43,7 +43,8 @@ end
 local toolLocations = SETTINGS["ToolLocations"] or SETTINGS.GeneralSettings.ToolLocations
 ----------------------------------------------------------------
 local cmdLogs = {}
-local MAX_LOG_ENTRIES = 500 -- command / chat logs kept in memory per server
+local securityLogs = {}
+local MAX_LOG_ENTRIES = 500 -- command / chat / security logs kept in memory per server
 
 ----------------------------------------------------------------
 -- commands on players in other servers
@@ -1061,6 +1062,21 @@ module.AddLogEntry = function(logList:{any},entry)
 	end
 end
 
+-- the security log: players caught spamming the admin system's remotes, or by the anti-exploit
+module.AddSecurityLog = function(userId:number,text:string)
+	local logEntry = {userId,os.time(),text}
+	module.AddLogEntry(securityLogs,logEntry)
+	module.FireToPanelUsers("newsecuritylog",logEntry)
+end
+
+module.GetSecurityLogs = function(plr:Player)
+	if plr:GetAttribute("SRX_CANUSEPANEL") then
+		return securityLogs
+	else
+		return nil
+	end
+end
+
 -- commands logged in other servers join this server's command log, marked with the server they were run in
 crossServer.OnCommandLog(function(entry,fromServer)
 	local userId,stamp,commandName = tonumber(entry[1]),tonumber(entry[2]),entry[3]
@@ -1208,6 +1224,10 @@ end)
 module.AddSpamIncidentListener(function(incident)
 	local security = SETTINGS.SecuritySettings
 	if typeof(security) == "table" and security.ReportSpam == false then return end
+
+	-- what the requests were stays out of it: that's whatever the player sent
+	local times = incident.count.." request"..(if incident.count == 1 then "" else "s")
+	module.AddSecurityLog(incident.userId,"Spam: sent "..times.." too many to "..incident.remote..(if incident.kicked then ", kicked" else ""))
 
 	local webhookSettings = SETTINGS.WebhookSettings and SETTINGS.WebhookSettings.SECURITY_LOGS
 	if typeof(webhookSettings) == "table" and webhookSettings.Enabled then

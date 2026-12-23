@@ -7,13 +7,16 @@
 		of every instance (children sorted, so their order doesn't matter). Numbers are rounded to thousandths and
 		printed as integers, so Roblox and Lune (which builds the model) produce exactly the same fingerprint.
 
-	UpgradeStockAssets(systemScript)
-		SRX_Loader replaces the package defaults with the copies in SRX_CustomizableAssets. In games set up with
-		2.0.1 those copies are usually untouched stock assets, which would keep hiding the modern (v3) defaults. This
-		swaps every asset in SRX_Assets / SRX_Client.Assets whose fingerprint exactly matches a stock 2.0.1 asset for
-		a copy of the modern default kept in SRX_ModernAssets. Modified copies are left alone. pcall-safe and
-		idempotent (an upgraded asset no longer matches a stock fingerprint).
+	FindCustomizable(roots)
+		The SRX_CustomizableAssets folder of the running SRX (SRX_Loader leaves it where it was).
 
+	PlaceTemplates(systemScript, customizable)
+		Moves every template in SRX_Assets/SRX_Templates to where it's used: SRX_Client/Assets for the ones players show,
+		SRX_Assets for the rest. When the game edited its copy in SRX_CustomizableAssets, that one is used instead. Copies
+		that still exactly match one SRX shipped (StockFingerprints) aren't, or they'd keep hiding newer designs: SRX_Loader
+		and SRX_CustomizableAssets belong to the game, so package updates never replace them.
+		SRX_Loader swaps the direct children of those two folders for the game's copies before any of this runs, edited or
+		not, which is why the templates start out in a folder of their own.
 	ApplyRankTag(tag, rankName, rankColour, isStaff)
 		Styles an overhead rank tag. Works with the 2.0.1 structure (RankText / Overlay) and the v3 one (adds an
 		optional Stroke and StaffBadge).
@@ -251,74 +254,104 @@ function AssetUtilities.IsModern(instance: Instance): boolean
 end
 
 ----------------------------------------------------------------
--- stock 2.0.1 assets (generated with Lune from "SRX Admin System 2.0.1 (original).rbxm"; the model build
--- checks that these still match)
+-- the templates as SRX shipped them, in its defaults and in SRX_CustomizableAssets (generated with Lune from the released
+-- models; the model build checks that these still match). Whenever a template changes, the version it had goes here too
 ----------------------------------------------------------------
 AssetUtilities.StockFingerprints = {
 	SRX_RANKTAG = {
-		["dc7c3d2d74495c1b:2226"] = "2.0.1 default / 2.0.1 customizable copy",
+		["dc7c3d2d74495c1b:2226"] = "2.0.1",
+		["4b96818afc387ccc:2929"] = "3.0.0",
 	},
 	SRX_FROZENTAG = {
-		["5bb2fb7fb3581f73:937"] = "2.0.1 default",
+		["5bb2fb7fb3581f73:937"] = "2.0.1",
+		["ca92bd3b77e2a095:2196"] = "3.0.0",
 	},
 	SRX_HelpTicket = {
-		["3324e63ff8c4fc79:12204"] = "2.0.1 default",
+		["3324e63ff8c4fc79:12204"] = "2.0.1",
+		["353067832f24c347:23016"] = "3.0.0",
 	},
 	AnnouncementTemplate = {
-		["f7456e97a61b5ecf:5279"] = "2.0.1 default / 2.0.1 customizable copy",
+		["f7456e97a61b5ecf:5279"] = "2.0.1",
+		["154a4a0ad49ead20:5567"] = "3.0.0",
+		["c376cb92acd7a1bc:5567"] = "3.1.0",
 	},
 	WarningTemplate = {
-		["5d95ffc3be0e6acb:5733"] = "2.0.1 default / 2.0.1 customizable copy",
+		["5d95ffc3be0e6acb:5733"] = "2.0.1",
+		["db5872603335bd0a:6477"] = "3.0.0",
+		["f2d55cdcd171d5a6:6477"] = "3.1.0",
 	},
 	NotificationTemplate = {
-		["c563750f7a2c9405:2976"] = "2.0.1 default / 2.0.1 customizable copy",
+		["c563750f7a2c9405:2976"] = "2.0.1",
+		["ee1a6e9f3a1f86d7:2994"] = "3.0.0",
+		["9548ce3ba0e66d33:2994"] = "3.1.0",
 	},
 } :: { [string]: { [string]: string } }
 
 ----------------------------------------------------------------
--- upgrading untouched stock copies
+-- putting the templates in place
 ----------------------------------------------------------------
-function AssetUtilities.UpgradeStockAssets(systemScript: Instance): { string }
-	local upgraded = {}
-	local ok, problem = pcall(function()
-		local modern = systemScript:FindFirstChild("SRX_ModernAssets")
-		if modern == nil then
-			return
-		end
-		local client = systemScript:FindFirstChild("SRX_Client")
-		local folders = {
-			{ systemScript:FindFirstChild("SRX_Assets"), modern:FindFirstChild("Server") },
-			{ if client then client:FindFirstChild("Assets") else nil, modern:FindFirstChild("Client") },
-		}
-		for _, pair in folders do
-			local folder, defaults = pair[1], pair[2]
-			if folder and defaults then
-				for _, asset in folder:GetChildren() do
-					local replacement = defaults:FindFirstChild(asset.Name)
-					local stock = AssetUtilities.StockFingerprints[asset.Name]
-					if
-						replacement
-						and stock
-						and replacement.ClassName == asset.ClassName
-						and stock[AssetUtilities.Fingerprint(asset)] ~= nil
-					then
-						local name = asset.Name
-						local fresh = replacement:Clone()
-						asset:Destroy()
-						fresh.Parent = folder
-						table.insert(upgraded, folder.Name .. "/" .. name)
+local CLIENT_TEMPLATES = { AnnouncementTemplate = true, WarningTemplate = true, NotificationTemplate = true }
+
+function AssetUtilities.FindCustomizable(roots: { Instance }): Instance?
+	for _, root in roots do
+		-- checked first: a recursive find is far quicker than listing everything in the workspace
+		if root:FindFirstChild("SRX_CustomizableAssets", true) then
+			for _, instance in root:GetDescendants() do
+				if instance.Name == "SRX_CustomizableAssets" and instance.Parent then
+					-- SRX_Loader moved the running system out of the SystemDefault folder next to it; in copies of SRX that
+					-- aren't running, like backups, it's still in there
+					local systemDefault = instance.Parent:FindFirstChild("SystemDefault")
+					if systemDefault and systemDefault:FindFirstChild("SRX_Admin_System") == nil then
+						return instance
 					end
 				end
 			end
 		end
-	end)
-	if not ok then
-		warn("SRX | couldn't upgrade the stock assets: " .. tostring(problem))
-		return upgraded, tostring(problem)
 	end
-	return upgraded
+	return nil
 end
 
+-- the game's copy of a template, unless it's exactly one SRX shipped
+local function findEditedCopy(customizable: Instance?, side: string, name: string): Instance?
+	local folder = if customizable then customizable:FindFirstChild(side) else nil
+	local copy = if folder then folder:FindFirstChild(name) else nil
+	if copy == nil then
+		return nil
+	end
+	local stock = AssetUtilities.StockFingerprints[name]
+	if stock and stock[AssetUtilities.Fingerprint(copy)] ~= nil then
+		return nil
+	end
+	return copy
+end
+
+-- returns the names of the templates that are the game's own
+function AssetUtilities.PlaceTemplates(systemScript: Instance, customizable: Instance?): { string }
+	local edited = {}
+	local assets = systemScript:FindFirstChild("SRX_Assets")
+	local client = systemScript:FindFirstChild("SRX_Client")
+	local clientAssets = if client then client:FindFirstChild("Assets") else nil
+	local templates = if assets then assets:FindFirstChild("SRX_Templates") else nil
+	if templates == nil then
+		return edited
+	end
+
+	for _, template in templates:GetChildren() do
+		local name = template.Name
+		local isClient = CLIENT_TEMPLATES[name] == true
+		local ok, copy = pcall(findEditedCopy, customizable, if isClient then "Client" else "Server", name)
+		if not ok then
+			warn("SRX | couldn't check the game's " .. name .. ", so SRX's own is used: " .. tostring(copy))
+			copy = nil
+		end
+		if copy then
+			table.insert(edited, name)
+		end
+		(copy or template).Parent = if isClient then clientAssets else assets
+	end
+	templates:Destroy()
+	return edited
+end
 ----------------------------------------------------------------
 -- rank tags
 ----------------------------------------------------------------

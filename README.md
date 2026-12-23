@@ -17,15 +17,16 @@ Modular, configurable, and clean admin system for ROBLOX
 
 Created to replace the old SR Admin System
 
-Features (Version 3.2.0, pre-release):
+Features (Version 3.3.0, pre-release):
 - Clean, organized, and unobfuscated code
 - The standard pre-made commands
 - Modular system that can easily be utilized by other systems if required
-- Built-in clean-looking admin panel, now with the brand-new V3 panel (staff can switch between V2 and V3 from the panel's settings). It shows the SR Studios logo, or your own logo and name (`PanelSettings.Branding`), and a loading screen until its data has arrived
-- The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans, infractions and ranks from your browser, in the same theme you use in-game, run its cross-server commands there, and see a Logs page with moderation history, help tickets, joins, chat and the admin system's own messages
+- Built-in clean-looking admin panel (V3). It shows the SR Studios logo, or your own logo and name (`PanelSettings.Branding`), and a loading screen until its data has arrived
+- The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans, infractions and ranks from your browser, in the same theme you use in-game, run its cross-server commands there, and see a Logs page with moderation history, players caught by the anti-exploit, help tickets, joins, chat and the admin system's own messages
 - Customizable client settings, like themes, chat prefix, and so on
 - Utilizes ROBLOX's Ban API for managing and banning users
 - Protection against players spamming the admin system's remotes, with optional Discord and web panel reports
+- Optional feature of an [anti-exploit](#anti-exploit) against speed, teleport, fly, noclip and fling hacks, and against tampering with remotes. Everyone it catches ends up in the security logs
 - Update checker: the game's owner is told in-game (and in the V3 panel) when a newer version of SRX is released, which they or the game can turn off. Games on a pre-release also hear about newer pre-releases; everyone else only hears about full releases
 - Optional feature of including help requests, allowing players to be able to easily communicate with staff
 - Optional feature of utilizing Artificial Intelligience via a chatbot-like panel into the admin system's user-interface to quickly assist staff members with their questions
@@ -40,14 +41,13 @@ Features (Version 3.2.0, pre-release):
 
 ## Upgrading to V3
 
-- **The V1 panel is gone.** It was discontinued in V2 and V3 removes it. Games that still have `PanelSettings.UIVersion = "v1"` are moved onto the V2 panel automatically (a warning in the output reminds you to update the setting), and any old V1 panel a player still has open is replaced.
-- **New panel versions.** `PanelSettings.UIVersion` can be `"v3"` (the new default) or `"v2"`. With `PanelSettings.AllowPlayerUIChoice` (on by default) every staff member can pick V2 or V3 in the panel's settings page, and their pick is saved.
-- **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `UpdateCheckerSettings`, `PanelSettings.AllowPlayerUIChoice`, `PanelSettings.Branding` and `WebhookSettings.SECURITY_LOGS`. Without `UpdateCheckerSettings`, the update checker is on; without `PanelSettings.Branding`, the V3 panel shows the SR Studios logo.
+- **Everyone gets the V3 panel.** V3 removed the V1 panel, and 3.3 removes the V2 one. `PanelSettings.UIVersion` and `PanelSettings.AllowPlayerUIChoice` do nothing any more, so you can delete them from your settings.
+- **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `AntiExploitSettings`, `UpdateCheckerSettings`, `PanelSettings.Branding` and `WebhookSettings.SECURITY_LOGS`. Without `AntiExploitSettings`, the anti-exploit is off; without `UpdateCheckerSettings`, the update checker is on; without `PanelSettings.Branding`, the panel shows the SR Studios logo.
 - **What updates on its own.** Games that have the package's auto-updates on get the new system (`Core > SystemDefault > SRX_Admin_System`) automatically. Your `SRXAdminSettings`, `SRX_Commands`, `SRX_Loader` and `SRX_CustomizableAssets` are yours and are never replaced, so your changes to them are safe:
   - Old `Ban` commands still ban for the right length (V3 understands the seconds they pass and fixes the duration they write into infractions).
   - Old `Kick`, `Warn`, `Mute`, `Unmute`, `PrivateMessage` and `SetRank` commands reach players in other servers too: SRX does that part itself (3.2). Give a command `CrossServerUse = false` to keep it to its own server.
   - The other command fixes below (`Kill`'s `anchor` alias, `Unview`, the parameter order of chat commands) only reach you if you copy those commands from the V3 model into your `SRX_Commands` folder.
-  - The in-game look was redone for V3 (rank and frozen tags, notifications, warnings, announcements and the help ticket). If your `SRX_CustomizableAssets` still hold the untouched 2.0.1 copies, the system uses the new V3 designs instead when the server starts. Copies you edited are kept as they are; copy the V3 model's `SRX_CustomizableAssets` into your game to get the new look.
+  - The in-game look was redone for V3 (rank and frozen tags, notifications, warnings, announcements and the help ticket). SRX's own designs are in `SRX_Assets > SRX_Templates`, and the copies in your `SRX_CustomizableAssets` are only used if you edited them: untouched ones never hold back a newer design. To change a design SRX has no copy of there, copy it from `SRX_Templates` into `Server` (tags and the help ticket) or `Client` (notifications, warnings and announcements).
 - **Behaviour changes from bug fixes:**
   - Private server owners no longer receive the highest rank. They only get `VIPServerSettings.ServerOwnerRankId` when `VIPCommands` is on (and only if it is higher than the rank they already have). The experience owner (or the owner of the group that owns it) always gets the highest rank.
   - Ranks from `VIPServerSettings`, and ranks given with `SetRank` inside a private server, only count in that server (3.2): commands run with them can't reach players in other servers (not even `Ban` or `Unban`), and they aren't saved, as `SaveRanks` always said.
@@ -60,6 +60,41 @@ Features (Version 3.2.0, pre-release):
   - `!ban` durations are in days again (they were multiplied twice, so permanent bans failed).
   - `ServerLock` now works (and still lets staff in), and `Unview` no longer needs a target.
   - Logs are kept for the last 500 messages / commands per server and are only sent to players who can open the panel.
+
+## Anti-exploit
+
+Turn it on with `AntiExploitSettings.Enabled = true`. Everything runs on the server, so exploiters can't switch it off. It has seven checks, each with its own settings:
+
+| Check | Catches |
+| --- | --- |
+| `Speed` | Moving faster than their `WalkSpeed` |
+| `Teleport` | Jumping somewhere else at once |
+| `Fly` | Staying in the air when they should have fallen |
+| `NoClip` | Going through walls |
+| `Fling` | Spinning or moving at speeds that only serve to throw other players around |
+| `Decoys` | Firing remotes that nothing uses, named after what exploiters look for |
+| `Remotes` | Sending the admin system's remotes something no player's game sends, like commands without having the panel |
+
+Everyone it catches goes in the **security logs**, together with players spamming the remotes: the **Security** tab on the panel's Logs page, the `SECURITY_LOGS` Discord webhook, and the web panel's Logs page. Staff in the server also get a notification (`NotifyStaff`). What else happens is up to each check's `Action`: `"Log"` (the default) does nothing more, `"SetBack"` puts them back where they were, and `"Kick"` and `"Ban"` do so once they were caught `Strikes` times within `StrikeWindow` seconds (for how they move, everything within 5 seconds counts once).
+
+> [!IMPORTANT]
+> No anti-exploit is always right. Leave every check on `"Log"` for a while and go through the security logs before you let it kick or ban anyone.
+
+> [!NOTE]
+> Since June 2026, Roblox servers sometimes see a player in the wrong place ([report](https://devforum.roblox.com/t/5035329)), so innocent players can look like they teleport, fly or walk through walls. Until Roblox has fixed that, `"Kick"` and `"Ban"` only put players back for `Teleport`, `Fly` and `NoClip`. Set `AntiExploitSettings.AllowPositionKicks = true` if you want those three to kick and ban anyway.
+
+It knows when the game moves players itself: server scripts setting their `CFrame` or velocity, seats, welds, body movers and constraints are all fine, and so are lag, long falls and lifts. Players who are **thrown around by someone else** are reported as well, but that never counts towards a kick or ban, and `"SetBack"` brings them back. What it can't tell apart from an exploit is movement made by LocalScripts. If your game has that:
+
+- For **sprinting** and other `WalkSpeed` changes in LocalScripts, set `Checks.Speed.MaxWalkSpeed` to the highest speed they use.
+- For **dashes, launch pads, gliders** and the like, set the attribute `SRX_ANTIEXPLOIT_IGNORE` to `true` on the player from a server script, and take it off again once it's over.
+- For **doors that only open on the player's own screen**, set the same attribute on the door. (Once three different players went through a wall, SRX takes it for such a door by itself.)
+
+Some places are different:
+
+- With **StreamingEnabled**, walls can be missing on a player's side for a moment, so `NoClip` never kicks or bans there. It puts players back instead.
+- With **server authority** (`Workspace.AuthorityMode`), the server itself decides where players are and they can't cheat with how they move, so only `Decoys` and `Remotes` are on.
+- With Roblox's **Character Controller Library**, `Speed` goes by the speeds you set there, including sprinting.
+- Players in **seats and vehicles** aren't checked, so it doesn't stop someone from making a car fly.
 
 ## Connecting the SRX web panel
 
@@ -75,12 +110,13 @@ Staff who can use `SetRank` can change a player's rank from their page on the we
 The web panel's **Logs** page shows what your servers log, kept for 30 days and filterable by kind, player, server and text:
 
 - **Moderation:** every command staff run (who ran it, on whom, its arguments and whether it worked; what they typed is filtered by Roblox before it leaves the game), infractions deleted in the panel, automatic kicks for spam and the actions taken on the web panel itself.
+- **Security:** players caught by the [anti-exploit](#anti-exploit), if you turned it on.
 - **Help tickets** and help requests, **joins and leaves**, and **chat** (filtered by Roblox before it leaves the game).
 - **System:** the admin system's info, warnings and errors, including script errors in SRX's scripts. Only the experience's owner sees these, along with players caught spamming the game's remotes.
 
 Every kind is on by default. Turn any of them off in `WebSettings.Logs`; without that table (settings from before V3), everything is sent. Each server sends at most a set number of entries a minute per kind, and repeated system messages are grouped, so a busy or broken server can't flood the panel.
 
-The web panel rate limits every request. Games and users that keep hitting the limits are blocked for a while and logged for the SR Studios team.
+The web panel rate limits every request. Games and users that keep hitting the limits are blocked for a while and logged for the SR Studios team. SR Studios can also turn the web panel off for an experience: its owner and staff then see that it's turned off, and SRX keeps working in the game itself.
 
 > [!WARNING]
 > The web panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, the web panel will be removed from the SR Studios website, and a paid service might be offered in its place. You can already host your own copy for free (see below), and switching later only means changing `WebSettings.BaseUrl` and reconnecting your experience.
@@ -100,7 +136,7 @@ The web panel is part of the [SR Studios website](https://github.com/ScripterRic
    | `mongodb` | A MongoDB connection string (a free MongoDB Atlas cluster works) |
    | `azuredb` | Optional: an Azure DocumentDB connection string for the long-term history (infractions, the Logs page and the rate-limit logs). Without it, everything is kept in `mongodb` |
    | `srxencryptionkey` | A long random secret that encrypts saved Open Cloud keys. Keep it secret, and only change it as described in [Changing the encryption key](SRX-SELF-HOSTING.md#changing-the-encryption-key) |
-   | `srxowners` | Optional: your Roblox user id(s), comma-separated, to see your panel's rate-limit logs at `/srx/admin` |
+   | `srxowners` | Optional: your Roblox user id(s), comma-separated, to see your panel's rate-limit logs and connected experiences at `/srx/admin`, and turn the panel off for any of them |
    | `srxencryptionkeyprevious` | Optional, only while changing `srxencryptionkey`: the old key, so saved Open Cloud keys are moved onto the new one |
 
 4. In your game, set `WebSettings.BaseUrl` to your panel's address, then connect your experience on your panel as described above (for a secret, use your panel's domain as the allowed domain).

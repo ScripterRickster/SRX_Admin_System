@@ -9,6 +9,7 @@
 	- helptickets: help tickets and help requests
 	- joins: players joining and leaving
 	- chat: chat messages, filtered by Roblox before they leave the game
+	- security: players caught by the anti-exploit
 ]]
 
 local HttpService = game:GetService("HttpService")
@@ -22,9 +23,9 @@ local module = {}
 
 ----------------------------------------------------------------
 
-local SETTING_NAMES = {system = "System", moderation = "Moderation", helptickets = "HelpTickets", joins = "Joins", chat = "Chat"}
+local SETTING_NAMES = {system = "System", moderation = "Moderation", helptickets = "HelpTickets", joins = "Joins", chat = "Chat", security = "Security"}
 -- the most entries a server keeps a minute for each category, so a busy or broken server can't flood the web panel
-local PER_MINUTE = {system = 30, moderation = 120, helptickets = 30, joins = 240, chat = 240}
+local PER_MINUTE = {system = 30, moderation = 120, helptickets = 30, joins = 240, chat = 240, security = 60}
 -- entries kept while the web panel can't take them; past this, some are dropped (see trimWaiting)
 local MAX_WAITING = 300
 -- when too many wait, these go first, so a chatty server doesn't push out errors and moderation history
@@ -327,7 +328,7 @@ module.Error = function(source:string,message:any,options:any?)
 end
 
 ----------------------------------------------------------------
--- moderation, help, joins and chat
+-- moderation, security, help, joins and chat
 
 -- info: {Kind, Actor, Target, Command, Args, Ok, Error, Source, Message, Details}
 module.Moderation = function(info)
@@ -344,6 +345,19 @@ module.Moderation = function(info)
 		args = cleanMap(info.Args,MAX_VALUE);
 		ok = if typeof(info.Ok) == "boolean" then info.Ok else nil;
 		error = if info.Error ~= nil then truncate(tostring(info.Error),200) else nil;
+		details = cleanMap(info.Details,MAX_DETAIL);
+	})
+end
+
+-- info: {Kind, Actor, Message, Count, Details}
+module.Security = function(info)
+	keep({
+		category = "security";
+		kind = info.Kind;
+		level = "warning";
+		actor = person(info.Actor);
+		message = truncate(tostring(info.Message),MAX_MESSAGE);
+		count = info.Count;
 		details = cleanMap(info.Details,MAX_DETAIL);
 	})
 end

@@ -290,8 +290,12 @@ end
 module.FormatInfractionLogWebhook = function(targID:number,infracData:table,action:string)
 	if tonumber(tostring(targID)) ~= nil and infracData and action then
 
-		local staffMemID = infracData["StaffMemberID"]
-		local staffMemName = game.Players:GetNameFromUserIdAsync(tonumber(staffMemID))
+		-- infractions made by the anti-exploit have no staff member
+		local staffMemID = tonumber(infracData["StaffMemberID"])
+		local staffMember = "SRX (automatic)"
+		if staffMemID then
+			staffMember = "["..game.Players:GetNameFromUserIdAsync(staffMemID).."](https://www.roblox.com/users/"..tostring(staffMemID).."/profile)"
+		end
 
 		local targName = game.Players:GetNameFromUserIdAsync(tonumber(targID))
 
@@ -322,7 +326,7 @@ module.FormatInfractionLogWebhook = function(targID:number,infracData:table,acti
 
 					{
 						["name"] = "STAFF MEMBER:",
-						["value"] = "["..staffMemName.."](https://www.roblox.com/users/"..tostring(staffMemID).."/profile)",
+						["value"] = staffMember,
 						["inline"] = true
 					},
 
@@ -559,6 +563,51 @@ module.FormatSpamIncidentWebhook = function(incident)
 				{
 					["name"] = "KICKED:",
 					["value"] = incident.kicked and "Yes" or "No",
+					["inline"] = true
+				},
+			}
+		}}
+	}
+
+	for _,v in ipairs(getDefaultFields()) do
+		table.insert(data["embeds"][1]["fields"],v)
+	end
+	return data
+end
+
+-- report: {userId, username, check, detail, count, outcome}
+module.FormatAntiExploitWebhook = function(report)
+	local data = {
+		["content"] = module.FormatWebhookMentionableIDs("SECURITY_LOGS"),
+		["embeds"] = {{
+			["title"] = "Exploit Detected",
+			["description"] = "The anti-exploit caught a player. No anti-exploit is always right, so look into it before you act on it.",
+			["type"] = "rich",
+			["color"] = tonumber(securityEmbedColour:ToHex(),16),
+			["fields"] = {
+				{
+					["name"] = "PLAYER:",
+					["value"] = "["..tostring(report.username).."](https://www.roblox.com/users/"..tostring(report.userId).."/profile)",
+					["inline"] = true
+				},
+				{
+					["name"] = "USER ID:",
+					["value"] = "``"..tostring(report.userId).."``",
+					["inline"] = true
+				},
+				{
+					["name"] = "CHECK:",
+					["value"] = tostring(report.check),
+					["inline"] = true
+				},
+				{
+					["name"] = "WHAT HAPPENED:",
+					["value"] = tostring(report.detail)..(if report.count > 1 then " ("..report.count.." times)" else ""),
+					["inline"] = false
+				},
+				{
+					["name"] = "ACTION TAKEN:",
+					["value"] = tostring(report.outcome or "only logged"),
 					["inline"] = true
 				},
 			}

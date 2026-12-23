@@ -192,12 +192,7 @@ module.DecorativeSettings = {
 
 
 module.PanelSettings = { 
-	UIVersion = "v3"; -- default: v3 || "v3" -> the new V3 panel, "v2" -> the V2 panel || the V1 panel was discontinued in V2 and removed in V3, so "v1" now opens the V2 panel
-	-- also note that module.UIVersion is not required to be included in your config file
-
-	AllowPlayerUIChoice = true; -- whether staff can switch between the V2 and V3 panels from the panel's settings page (their choice is saved)
-
-	Branding = { -- the logo and name in the top-left corner of the V3 panel (also shown while it loads)
+	Branding = { -- the logo and name in the top-left corner of the panel (also shown while it loads)
 		Logo = "rbxthumb://type=GroupIcon&id=35835030&w=150&h=150"; -- default: the SR Studios logo || any image ("rbxassetid://123..."), your group's icon ("rbxthumb://type=GroupIcon&id=YOUR GROUP ID&w=150&h=150"), or "" for no logo
 		Title = ""; -- default: "" || text next to the logo, like your game's name
 		Subtitle = ""; -- default: "" || smaller, dimmed text after the title, like "ADMIN"
@@ -207,7 +202,7 @@ module.PanelSettings = {
 	
 	UpdateLog = { -- update log description area
 		Enabled = true; -- whether to show the update log inside of the admin panel
-		Text = "SRX Admin V3.2 🔥 | Commands reach players in any server, and ranks and commands on the SRX web panel"; -- description for the update log - supports richtext
+		Text = "SRX Admin V3.3 🔥 | An anti-exploit you can turn on in the settings, with its own page in the logs"; -- description for the update log - supports richtext
 	};
 	
 	CommandConsoleSettings = { -- settings for the built-in command console
@@ -256,6 +251,7 @@ module.WebSettings = { -- the SRX web panel: manage bans, infractions, ranks and
 		HelpTickets = true; -- help tickets and help requests
 		Joins = true; -- players joining and leaving
 		Chat = true; -- chat messages, filtered by Roblox before they're sent
+		Security = true; -- players caught by the anti-exploit (see AntiExploitSettings)
 	};
 };
 
@@ -268,7 +264,70 @@ module.SecuritySettings = { -- protection against players spamming the admin sys
 		KickThreshold = 0; -- kick a player once this many of their requests were dropped in one burst (0 = never kick)
 	};
 
-	ReportSpam = true; -- report detected spam to the SECURITY_LOGS webhook and the web panel (when those are turned on)
+	ReportSpam = true; -- report detected spam to the security logs: the panel's Logs page, and the SECURITY_LOGS webhook and the web panel (when those are turned on)
+};
+
+module.AntiExploitSettings = { -- catches common exploits: speed, teleport, fly, noclip and fling hacks, and players tampering with remotes || everyone it catches goes in the security logs: the panel's Logs page, and the SECURITY_LOGS webhook and the web panel (when those are turned on)
+	-- NOTE: no anti-exploit is always right. Leave every Action on "Log" at first and look through the security logs for a while, before you let it kick or ban anyone.
+	-- It can't tell movement that LocalScripts make from an exploit: for dashes, launch pads, gliders and so on, set the attribute SRX_ANTIEXPLOIT_IGNORE to true on the
+	-- player (from a server script) while it lasts. Put the same attribute on parts that players may walk through, like doors that only open on their own screen
+	-- Players who are thrown around by someone else are reported as well, but that never counts towards a kick or ban
+	Enabled = false; -- whether the anti-exploit is on
+	IgnoreStaff = true; -- whether staff, and anyone else who can open the panel, are left alone
+	NotifyStaff = true; -- whether staff in the server get a notification when someone is caught
+	StrikeWindow = 120; -- how many seconds each time someone is caught counts towards Strikes
+	BanDays = 7; -- how many days "Ban" bans someone for || 0 = permanently
+	-- Since June 2026, Roblox servers sometimes see a player in the wrong place (https://devforum.roblox.com/t/5035329), so innocent players can look like they teleport, fly or
+	-- walk through walls. Until Roblox has fixed that, "Kick" and "Ban" only put players back for Teleport, Fly and NoClip
+	AllowPositionKicks = false; -- true -> let those three kick and ban anyway
+
+	Checks = {
+		-- every check has these settings:
+		-- Enabled: whether the check is on
+		-- Action: what happens to someone it catches, besides ending up in the security logs || "Log" -> nothing else, "SetBack" -> they're put back where they were (Speed, Teleport, Fly and NoClip), "Kick" -> they're kicked, "Ban" -> they're banned
+		-- Strikes: how many times it has to catch someone within StrikeWindow before they're kicked or banned || for how they move (Speed to Fling), everything within 5 seconds counts once
+
+		Speed = { -- moving faster than their WalkSpeed
+			Enabled = true;
+			Action = "Log";
+			Strikes = 3;
+			Tolerance = 1.3; -- how far over their WalkSpeed is still fine (1.3 = 30%)
+			MaxWalkSpeed = 0; -- if LocalScripts change WalkSpeed in your game (like sprinting), the highest they set it to || 0 = they don't
+		};
+		Teleport = { -- jumping somewhere else at once
+			Enabled = true;
+			Action = "Log";
+			Strikes = 3;
+			Distance = 80; -- how many studs at once
+		};
+		Fly = { -- staying in the air when they should have fallen
+			Enabled = true;
+			Action = "Log";
+			Strikes = 3;
+			Seconds = 3; -- for how long
+		};
+		NoClip = { -- going through walls || in places with StreamingEnabled, "Kick" and "Ban" put them back instead, as walls can be missing on a player's side for a moment there
+			Enabled = true;
+			Action = "Log";
+			Strikes = 3;
+		};
+		Fling = { -- spinning or moving at speeds that only serve to throw other players around
+			Enabled = true;
+			Action = "Log";
+			Strikes = 3;
+		};
+		Decoys = { -- remotes that nothing uses, named after what exploiters look for: only an exploiter would fire them
+			Enabled = true;
+			Action = "Log";
+			Strikes = 1;
+			Names = {"GiveAdmin","SetPlayerRank","RunServerCommand"}; -- change these to something that fits your game, as exploiters can read this file too
+		};
+		Remotes = { -- requests to the admin system's own remotes that no player's game makes by itself, like running commands without the panel
+			Enabled = true;
+			Action = "Log";
+			Strikes = 3;
+		};
+	};
 };
 
 module.UpdateCheckerSettings = { -- lets the game's owner know when a newer version of SRX is released on GitHub || needs "Allow HTTP Requests" in Game Settings > Security
@@ -396,7 +455,7 @@ module.WebhookSettings = { -- settings for discord webhooks
 		};
 	};
 	["SECURITY_LOGS"] = {
-		Enabled = false; -- whether or not if the system sends a log when a player is caught spamming the admin system's remotes (see SecuritySettings)
+		Enabled = false; -- whether or not if the system sends a log when a player is caught spamming the admin system's remotes (see SecuritySettings) or by the anti-exploit (see AntiExploitSettings)
 		EmbedColour = Color3.fromRGB(255,77,79);
 		WebhookLink = "";
 		Mentionable_Ids = { --ids to mention when the webhook is sent

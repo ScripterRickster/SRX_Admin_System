@@ -474,6 +474,8 @@ local function notificationColour(title: string, message: string): Color3?
 		return if string.upper(message) == "SUCCESS" then COLOURS.Success else COLOURS.Danger
 	elseif kind == "PRIVATE MESSAGE" then
 		return COLOURS.Warning
+	elseif kind == "ANTI-EXPLOIT" then
+		return COLOURS.Danger
 	end
 	return nil -- keep the template's colour
 end

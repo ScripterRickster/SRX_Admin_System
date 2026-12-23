@@ -475,21 +475,15 @@ _G.SRX_ADMINSYS = script
 -- the admin system's log (the output, and the web panel's Logs page)
 local logUtilities = require(script.SRX_Utilities.LogUtilities)
 
--- untouched 2.0.1 copies of the customisable assets are swapped for the modern defaults (edited copies are kept);
--- this has to happen before SRX_Client is handed to the players
+-- the templates (rank tag, notifications, help ticket and so on) go where they're used: the game's own from
+-- SRX_CustomizableAssets if it edited them, otherwise SRX's. This has to happen before the utilities below look for them,
+-- and before SRX_Client is handed to the players
 do
-	local assetUtilities = script.SRX_Utilities:FindFirstChild("AssetUtilities")
-	if assetUtilities then
-		local ok, upgraded, problem = pcall(function()
-			return require(assetUtilities).UpgradeStockAssets(script)
-		end)
-		if ok and typeof(upgraded) == "table" and #upgraded > 0 then
-			logUtilities.Info("Assets", "Replaced unmodified 2.0.1 assets with the V3 versions: " .. table.concat(upgraded, ", "))
-		end
-		if not ok or problem then
-			-- AssetUtilities has printed it already
-			logUtilities.Warn("Assets", "Couldn't upgrade the stock assets: " .. tostring(if ok then problem else upgraded), { Print = "never" })
-		end
+	local assetUtilities = require(script.SRX_Utilities.AssetUtilities)
+	local customizable = assetUtilities.FindCustomizable({ game:GetService("ServerScriptService"), workspace })
+	local edited = assetUtilities.PlaceTemplates(script, customizable)
+	if #edited > 0 then
+		logUtilities.Info("Assets", "Using this game's own version of: " .. table.concat(edited, ", "), { Print = "debug" })
 	end
 end
 
@@ -525,15 +519,26 @@ local webhookUtilities = require(utilities.WebhookUtilities)
 local webUtilities = require(utilities.WebUtilities)
 local updateUtilities = require(utilities.UpdateUtilities)
 local crossServerUtilities = require(utilities.CrossServerUtilities)
+local antiExploitUtilities = require(utilities.AntiExploitUtilities)
 ----------------------------------------------------------------
 
--- V1 was discontinued in V2 and is removed in V3: games still set to "v1" are moved onto the V2 panel
-local panelAssetNames = {
-	v2 = "SRXPanelUI_V2";
-	v3 = "SRXPanelUI_V3";
-}
+-- V3 is the only panel: it replaced the V1 and V2 ones, so UIVersion in settings from before 3.3 does nothing any more
+do
+	local panelSettings = adminSettings.PanelSettings
+	local configured = (typeof(panelSettings) == "table" and panelSettings.UIVersion) or adminSettings.UIVersion
+	if configured ~= nil and string.lower(tostring(configured)) ~= "v3" then
+		logUtilities.Info("Core","The V3 panel replaced the older ones, so everyone gets it now. PanelSettings.UIVersion isn't used any more and can be deleted.")
+	end
 
--- the logo and name in the corner of the V3 panel and on its loading screen (PanelSettings.Branding), put on the panel's
+	for _,oldPanel in ipairs({"SRXPanelUI","SRXPanelUI_V2"}) do
+		local leftover = assets:FindFirstChild(oldPanel)
+		if leftover then
+			leftover:Destroy()
+		end
+	end
+end
+
+-- the logo and name in the corner of the panel and on its loading screen (PanelSettings.Branding), put on the panel's
 -- ScreenGui so it has them before anything loads
 local DEFAULT_PANEL_LOGO = "rbxthumb://type=GroupIcon&id=35835030&w=150&h=150" -- the SR Studios logo (its Roblox group's icon)
 local function applyPanelBranding(panelGui:ScreenGui)
@@ -554,21 +559,6 @@ local function applyPanelBranding(panelGui:ScreenGui)
 	panelGui:SetAttribute("SRX_BRAND_LOGO",text(branding.Logo,DEFAULT_PANEL_LOGO,200))
 	panelGui:SetAttribute("SRX_BRAND_TITLE",text(branding.Title,"",40))
 	panelGui:SetAttribute("SRX_BRAND_SUBTITLE",text(branding.Subtitle,"",24))
-end
-
-do
-	local panelSettings = adminSettings.PanelSettings
-	local configuredVersion = string.lower(tostring((typeof(panelSettings) == "table" and panelSettings.UIVersion) or adminSettings.UIVersion or "v3"))
-	if configuredVersion == "v1" then
-		logUtilities.Warn("Core","The V1 panel was discontinued in V2 and has been removed in V3, so staff now get the V2 panel. Set PanelSettings.UIVersion to \"v2\" or \"v3\" to hide this message.")
-	elseif configuredVersion ~= "v2" and configuredVersion ~= "v3" then
-		logUtilities.Warn("Core","PanelSettings.UIVersion \""..configuredVersion.."\" is not valid (use \"v2\" or \"v3\"); the V3 panel is used.")
-	end
-
-	local leftoverV1Panel = assets:FindFirstChild("SRXPanelUI")
-	if leftoverV1Panel then
-		leftoverV1Panel:Destroy()
-	end
 end
 
 
@@ -757,38 +747,21 @@ local function getCommandCooldown()
 	return adminSettings.CommandCooldown or adminSettings.CommandSettings.CommandCooldown
 end
 
--- gives the player the panel for their version (replacing V1 leftovers or the other version) and opens it
-local function openAdminPanel(plr:Player,startClosed:boolean?)
-	local version = plrUtilities.GetPanelVersion(plr)
-	local wantedName = panelAssetNames[version]
-	local asset = assets:FindFirstChild(wantedName)
-	if asset == nil then
-		-- the chosen panel was removed from the assets, so use whichever one is left
-		for _,otherName in pairs(panelAssetNames) do
-			asset = assets:FindFirstChild(otherName)
-			if asset then
-				wantedName = otherName
-				break
-			end
-		end
-	end
-	if asset == nil then return end
-
+-- opens the player's panel, giving them one first if they don't have it yet
+local function openAdminPanel(plr:Player)
 	local currPanel = plrUtilities.GetPanelGui(plr)
-	if currPanel and currPanel.Name ~= wantedName then
-		plrUtilities.DestroyPanelGuis(plr)
-		currPanel = nil
+	if currPanel then
+		PanelCSC_Event:FireClient(plr,"updatepanel")
+		currPanel.Enabled = true
+		return
 	end
 
-	if currPanel == nil then
-		local newAdminPanel = asset:Clone()
-		applyPanelBranding(newAdminPanel)
-		newAdminPanel.Enabled = startClosed ~= true
-		newAdminPanel.Parent = plr.PlayerGui
-	else
-		PanelCSC_Event:FireClient(plr,"updatepanel")
-		currPanel.Enabled = startClosed ~= true
-	end
+	local asset = assets:FindFirstChild(plrUtilities.PanelGuiName)
+	if asset == nil then return end
+	local newAdminPanel = asset:Clone()
+	applyPanelBranding(newAdminPanel)
+	newAdminPanel.Enabled = true
+	newAdminPanel.Parent = plr.PlayerGui
 end
 
 ----------------------------------------------------------------
@@ -800,25 +773,12 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 		if not serverUtilities.ConsumeRemoteBudget(plr,"CSC_Func",param1) then
 			return nil
 		end
+		antiExploitUtilities.CheckRemote(plr,param1)
 
 		if param1 == "chattagstatus" then
 			return adminSettings.ChatTags or adminSettings.DecorativeSettings.ChatTags
 		elseif param1 == "chatslashcmdstatus" then
 			return adminSettings.IncludeChatSlashCommands or adminSettings.CommandSettings.IncludeChatSlashCommands
-		elseif param1 == "getrankinfo" then
-			return plrUtilities.GetPlayerRankInfo(plr)
-		elseif param1 == "getadminversion" then
-			return script:GetAttribute("ADMIN_VERSION")
-		elseif param1 == "getserverid" then
-			local _,sID = webhookUtilities.getServerInfo()
-			return sID
-		elseif param1 == "canuseai" then
-			return canUseAI(plr)
-		elseif param1 == "getplayercmds" then
-			return serverUtilities.GetAllPlayerUsableCommands(plr)
-		elseif param1 == "getcmdinfo" and param2 then
-			return serverUtilities.GetCommandInformation(param2)
-
 		elseif param1 == "getplayerinfractions" and param2 then
 			if not canUsePanel(plr) then return nil end
 
@@ -842,8 +802,8 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			local msgLogs = plrUtilities.GetChatLogs(plr)
 			return msgLogs
 
-		elseif param1 == "getcmdcooldown" then
-			return getCommandCooldown()
+		elseif param1 == "getsecuritylogs" then
+			return serverUtilities.GetSecurityLogs(plr)
 
 		elseif param1 == "getairesponse" and param2 then
 			local result = serverUtilities.GetAIResponse(plr,param2)
@@ -851,20 +811,9 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 		elseif param1 == "filterclientmsg" and param2 then
 			local result = serverUtilities.FilterMessage(plr,param2,true)
 			return result
-		elseif param1 == "getplayertheme" then
-			return getPlayerTheme(plr)
-		elseif param1 == "getplayerprefix" then
-			return plr:GetAttribute("SRX_PREFIX")
-		elseif param1 == "getallthemes" then
-			local themes = adminSettings.ClientThemes or adminSettings.PanelSettings.ClientThemes
-			return themes
-		elseif param1 == "canviewhelpreq" then
-			return canViewHelpRequests(plr)
 		elseif param1 == "getallhelprequests" then
 			if not canViewHelpRequests(plr) then return {} end
 			return plrUtilities.GetAllHelpRequests()
-		elseif param1 == "canusecommandconsole" then
-			return canUseCommandConsole(plr)
 		elseif param1 == "helpticketstatus" then
 			local helpTicketSettings = adminSettings.HelpTickets or adminSettings.AdministrativeSettings.HelpTickets
 			return helpTicketSettings ~= nil and helpTicketSettings["Enabled"]
@@ -885,16 +834,12 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			return plrUtilities.GetPlayerInformation(param2)
 		elseif param1 == "getsysaccesstype" then
 			if adminSettings.SystemAccessType then return adminSettings.SystemAccessType elseif adminSettings.PanelSettings then return adminSettings.PanelSettings.SystemAccessType else return nil end
-		elseif param1 == "getupdatelog" then
-			return getUpdateLog()
 		elseif param1 == "getmostusedcmds" and tonumber(tostring(param2)) then
 
 			local res = plrUtilities.GetMostUsedCommands(plr,math.clamp(tonumber(tostring(param2)) or 5,1,25))
 			return res
 		elseif param1 == "getserveruptime" then
 			return serverUtilities.GetServerTime()
-		elseif param1 == "canmanageinfractions" then
-			return canManageInfractions(plr)
 		elseif param1 == "getpanelconfig" then
 			if not canUsePanel(plr) then return nil end
 
@@ -903,7 +848,7 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			local _,serverId = webhookUtilities.getServerInfo()
 
 			return {
-				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.2.0");
+				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.3.0");
 				ServerId = serverId;
 				Rank = {Id = rID, Name = rName, Colour = rClr, CanUsePanel = canPanel == true, IsStaff = isStaff == true};
 				Permissions = {
@@ -917,8 +862,6 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 				Prefix = plr:GetAttribute("SRX_PREFIX") or adminSettings.Prefix;
 				CommandCooldown = getCommandCooldown();
 				UpdateLog = getUpdateLog();
-				UIVersion = plrUtilities.GetPanelVersion(plr);
-				AllowUIChoice = plrUtilities.AllowsPanelVersionChoice();
 				Web = webUtilities.GetStatus();
 				-- only for the game's owner; the latest release is pushed with "updateinfo" once GitHub has answered
 				Update = (function()
@@ -944,6 +887,7 @@ CSC_Event.OnServerEvent:Connect(function(plr:Player,param1,param2,param3,param4,
 		if not serverUtilities.ConsumeRemoteBudget(plr,"CSC_Event",param1) then
 			return
 		end
+		antiExploitUtilities.CheckRemote(plr,param1)
 
 		if param1 == "getadminpanel" then
 			if canUsePanel(plr) then
@@ -953,15 +897,6 @@ CSC_Event.OnServerEvent:Connect(function(plr:Player,param1,param2,param3,param4,
 			local currPanel = plrUtilities.GetPanelGui(plr)
 			if currPanel then
 				currPanel.Enabled = false
-			end
-		elseif param1 == "setuiversion" and param2 then
-			local version = string.lower(tostring(param2))
-			if canUsePanel(plr) and plrUtilities.AllowsPanelVersionChoice() and panelAssetNames[version] ~= nil then
-				plrUtilities.SetPlayerUIVersion(plr,version)
-				local currPanel = plrUtilities.GetPanelGui(plr)
-				if currPanel and currPanel.Name ~= panelAssetNames[version] then
-					openAdminPanel(plr,not currPanel.Enabled)
-				end
 			end
 		elseif param1 == "setupdatenotifications" and typeof(param2) == "boolean" then
 			-- only the game's owner (UpdateUtilities checks)
@@ -1099,6 +1034,7 @@ end
 task.spawn(crossServerUtilities.Start)
 task.spawn(webUtilities.Start)
 task.spawn(updateUtilities.Start)
+task.spawn(antiExploitUtilities.Start)
 
 game:BindToClose(function()
 	for _,plr in pairs(game.Players:GetPlayers()) do

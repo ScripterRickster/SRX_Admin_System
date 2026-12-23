@@ -98,7 +98,6 @@ local defaultSettingsTable = {
 	["SRX_PREFIX"] = SETTINGS.Prefix;
 	["SRX_THEME"] = "";
 	["SRX_THEME_TRANSPARENCY"] = 0;
-	["SRX_UI_VERSION"] = ""; -- the panel version this player picked ("" = the game's default)
 	["SRX_UPDATE_NOTIFICATIONS"] = true; -- only used for the game's owner: whether they get notified about SRX updates
 }
 
@@ -918,57 +917,21 @@ end
 ----------------------------------------------------------------
 -- admin panel guis
 
--- SRXPanelUI is the discontinued V1 panel; it is only listed so leftover copies get cleaned up
-module.PanelGuiNames = {"SRXPanelUI_V3","SRXPanelUI_V2","SRXPanelUI"}
+module.PanelGuiName = "SRXPanelUI_V3"
 
 module.GetPanelGui = function(plr:Player)
 	local playerGui = plr:FindFirstChildOfClass("PlayerGui")
-	if playerGui == nil then return nil end
-	for _,guiName in ipairs(module.PanelGuiNames) do
-		local gui = playerGui:FindFirstChild(guiName)
-		if gui then return gui end
-	end
-	return nil
+	return playerGui and playerGui:FindFirstChild(module.PanelGuiName)
 end
 
 module.DestroyPanelGuis = function(plr:Player)
 	local playerGui = plr:FindFirstChildOfClass("PlayerGui")
 	if playerGui == nil then return end
-	for _,guiName in ipairs(module.PanelGuiNames) do
-		for _,gui in ipairs(playerGui:GetChildren()) do
-			if gui.Name == guiName then
-				gui:Destroy()
-			end
+	for _,gui in ipairs(playerGui:GetChildren()) do
+		if gui.Name == module.PanelGuiName then
+			gui:Destroy()
 		end
 	end
-end
-
--- the game's panel version: "v2" or "v3". V1 was discontinued in V2 and removed in V3, so "v1" now opens V2
-module.GetDefaultPanelVersion = function()
-	local panelSettings = SETTINGS.PanelSettings
-	local configured = (typeof(panelSettings) == "table" and panelSettings.UIVersion) or SETTINGS.UIVersion
-	configured = string.lower(tostring(configured or "v3"))
-
-	if configured == "v1" or configured == "v2" then
-		return "v2"
-	end
-	return "v3"
-end
-
-module.AllowsPanelVersionChoice = function()
-	local panelSettings = SETTINGS.PanelSettings
-	return not (typeof(panelSettings) == "table" and panelSettings.AllowPlayerUIChoice == false)
-end
-
--- the panel version this player sees: their own pick (when allowed), otherwise the game's default
-module.GetPanelVersion = function(plr:Player)
-	if module.AllowsPanelVersionChoice() then
-		local chosen = string.lower(tostring(plr:GetAttribute("SRX_UI_VERSION") or ""))
-		if chosen == "v2" or chosen == "v3" then
-			return chosen
-		end
-	end
-	return module.GetDefaultPanelVersion()
 end
 
 module.GetPlayerRankInfo = function(username:string,userid:number)
@@ -1194,14 +1157,6 @@ module.SetPlayerTheme = function(plr:Player,theme:string)
 			notifyListeners("StaffUpdated",plr)
 		end
 
-	end
-end
-
-module.SetPlayerUIVersion = function(plr:Player,uiVersion:string)
-	if plr and typeof(uiVersion) == "string" then
-		plr:SetAttribute("SRX_UI_VERSION",string.lower(uiVersion))
-		task.spawn(module.SavePlayerSettings,plr)
-		notifyListeners("StaffUpdated",plr)
 	end
 end
 

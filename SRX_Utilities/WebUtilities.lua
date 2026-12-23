@@ -36,6 +36,8 @@ local CSC_Event = EVENTS:WaitForChild("CSC_Event")
 ----------------------------------------------------------------
 
 local PROTOCOL_VERSION = 1
+-- web panels from before SRX 3.3 pick their look by the in-game panel's version, which is always V3 now
+local PANEL_VERSION = "v3"
 local DEFAULT_BASE_URL = "https://sr-studios.onrender.com"
 local BROADCAST_TOPIC = "SRX_WEB_ACTIONS"
 local GLOBAL_ANNOUNCEMENT_TOPIC = "SRX_GLOBALANNOUNCEMENTS"
@@ -70,7 +72,7 @@ local function getWebSettings()
 end
 
 local function getVersion()
-	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.2.0")
+	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.3.0")
 end
 
 local function clamp(value,minimum,maximum,default)
@@ -92,7 +94,7 @@ local state = {
 	Enabled = false;
 	Connected = false;
 	LastSync = nil; -- unix time of the last successful heartbeat
-	Problem = nil; -- why web connectivity is off, when it was turned off after starting
+	Problem = nil; -- why web connectivity is off, or why it isn't connected when that's known
 	BaseUrl = DEFAULT_BASE_URL;
 	PanelUrl = DEFAULT_BASE_URL.."/srx";
 	Authorization = nil; -- "Bearer <key>" or a Secret from the Secrets Store
@@ -236,7 +238,7 @@ local function buildStaffEntry(plr:Player)
 			assetId = extractAssetId(plr:GetAttribute("SRX_THEME"));
 			transparency = clamp(plr:GetAttribute("SRX_THEME_TRANSPARENCY"),0,1,0);
 		};
-		uiVersion = playerUtil.GetPanelVersion(plr);
+		uiVersion = PANEL_VERSION;
 	}
 end
 
@@ -360,7 +362,7 @@ local function buildConfig()
 		manageInfractionRank = tonumber(SETTINGS.ManageInfractionRank or administrative.ManageInfractionRank) or 0;
 		themes = themes;
 		defaultTheme = defaultTheme;
-		defaultPanelVersion = playerUtil.GetDefaultPanelVersion();
+		defaultPanelVersion = PANEL_VERSION;
 		datastoreName = tostring(SETTINGS.DatastoreName or (SETTINGS.DatastoreSettings and SETTINGS.DatastoreSettings.DatastoreName) or "");
 		excludeAltsInBans = banSettings.ExcludeAltsInBans == true;
 		actions = WEB_ACTIONS;
@@ -400,6 +402,21 @@ local function disable(problem:string)
 	state.Problem = problem
 	logUtil.SetUploading(false)
 	warn("SRX WEB | web panel connectivity turned off: "..problem)
+	broadcastStatusIfChanged()
+end
+
+-- the website's owner can turn the web panel off for an experience. The website answers that with how long to wait, so
+-- servers find out by themselves when it's back on; nothing is logged for it until then
+local function markTurnedOff()
+	local owner = if state.BaseUrl == DEFAULT_BASE_URL then "SR Studios" else "The website's owner"
+	local problem = owner.." turned the web panel off for this experience."
+	if state.Problem ~= problem then
+		warn("SRX WEB | "..problem.." It connects again by itself if it's turned back on.")
+	end
+	state.Problem = problem
+	state.Connected = false
+	state.AcceptsLogs = nil
+	logUtil.SetUploading(false)
 	broadcastStatusIfChanged()
 end
 
@@ -492,7 +509,11 @@ local function request(method:string,path:string,body:any?)
 	if status == 429 then
 		local retryAfter = tonumber(getHeader(response.Headers,"retry-after")) or (typeof(decoded) == "table" and tonumber(decoded.retryAfter)) or 30
 		pause(math.clamp(retryAfter,1,600))
-		debugWarn("rate limited by the web panel for",retryAfter,"seconds")
+		if typeof(decoded) == "table" and decoded.error == "turned_off" then
+			markTurnedOff()
+		else
+			debugWarn("rate limited by the web panel for",retryAfter,"seconds")
+		end
 		return nil,"rate_limited",decoded
 	elseif status == 401 then
 		disable("the web panel rejected the connection key. Create a new key on the web panel and update WebSettings.")
@@ -539,7 +560,7 @@ local function sendHeartbeat(closing:boolean?)
 			maxPlayers = Players.MaxPlayers;
 			uptime = serverUtil.GetServerTime();
 			version = getVersion();
-			panelVersion = playerUtil.GetDefaultPanelVersion();
+			panelVersion = PANEL_VERSION;
 			closing = closing == true;
 		};
 		players = playerIds;
@@ -554,6 +575,7 @@ local function sendHeartbeat(closing:boolean?)
 
 	if response then
 		state.Connected = true
+		state.Problem = nil
 		state.LastSync = os.time()
 		state.HeartbeatAfter = clamp(response.heartbeatAfter,30,300,60)
 		state.PollAfter = clamp(response.pollAfter,5,120,10)

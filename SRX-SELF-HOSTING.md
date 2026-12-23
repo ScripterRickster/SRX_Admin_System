@@ -91,7 +91,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 | `srxencryptionkey` | Yes | The key from step 5 |
 | `PORT` | Yes | The port to listen on. Render sets it for you; elsewhere, for example `3000` |
 | `azuredb` | No | A second database for infractions, the Logs pages and the rate-limit logs (see step 4) |
-| `srxowners` | No | Your Roblox user ID (or several, comma-separated). They can see the rate-limit logs at `<publicurl>/srx/admin` |
+| `srxowners` | No | Your Roblox user ID (or several, comma-separated). They can see the rate-limit logs at `<publicurl>/srx/admin`, and which experiences are connected, and turn your panel off for any of them |
 | `srxencryptionkeyprevious` | No | Only while changing `srxencryptionkey`: the old key (see [Changing the encryption key](#changing-the-encryption-key)) |
 
 If a required variable is missing, the panel lists what to set and stops. Once they're all set, deploy again and open

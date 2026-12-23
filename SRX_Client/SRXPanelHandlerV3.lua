@@ -8,12 +8,13 @@
 	Remotes (ReplicatedStorage.SRX_Events):
 		CSC_Func:InvokeServer   GETPANELCONFIG, GETCOMMANDS, GETSERVERUPTIME, GETMOSTUSEDCMDS,
 		                        GETPLAYERINFO, GETPLAYERINFRACTIONS, GETMSGLOGS, GETCMDLOGS,
-		                        GETALLHELPREQUESTS, FILTERCLIENTMSG, GETAIRESPONSE
+		                        GETSECURITYLOGS, GETALLHELPREQUESTS, FILTERCLIENTMSG,
+		                        GETAIRESPONSE
 		CSC_Event:FireServer    CLOSEADMINPANEL, CMDACTIVATION, REMOVEINFRACTION, CHANGEPREFIX,
-		                        CHANGETHEME, HANDLEHELPREQ, SWITCH_SERVERS, SETUIVERSION,
-		                        SETUPDATENOTIFICATIONS
+		                        CHANGETHEME, HANDLEHELPREQ, SWITCH_SERVERS, SETUPDATENOTIFICATIONS
 		PanelCSC_Event (in)     updatepanel, updatepaneltheme, qactupdate, newmsglog, newcmdlog,
-		                        createhelpreq, removehelpreq, webstatus, updateinfo
+		                        newsecuritylog, createhelpreq, removehelpreq, webstatus,
+		                        updateinfo
 
 	The server rate limits remote calls, so any InvokeServer may return nil. Every caller treats nil
 	as "unavailable" and shows an inline empty / retry state instead of erroring.
@@ -132,7 +133,7 @@ local MODERATION_COMMANDS = {
 }
 local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
 
--- KeyCode name -> prefix character (same mapping as the V2 panel)
+-- KeyCode name -> prefix character
 local VALID_PREFIX_KEYS = {
 	A = "a", B = "b", C = "c", D = "d", E = "e", F = "f", G = "g", H = "h", I = "i",
 	J = "j", K = "k", L = "l", M = "m", N = "n", O = "o", P = "p", Q = "q", R = "r",
@@ -2305,8 +2306,6 @@ function App.DefaultConfig(): { [string]: any }
 		Prefix = asString(localPlayer:GetAttribute("SRX_PREFIX")) or "!",
 		CommandCooldown = 5,
 		UpdateLog = nil,
-		UIVersion = "v3",
-		AllowUIChoice = false,
 		Web = nil,
 		Update = nil,
 	}
@@ -2340,8 +2339,6 @@ function App.NormalizeConfig(raw: { [string]: any }): { [string]: any }
 		Prefix = asString(raw.Prefix) or fallback.Prefix,
 		CommandCooldown = math.clamp(asNumber(raw.CommandCooldown) or fallback.CommandCooldown, 0, 3600),
 		UpdateLog = if updateLog and updateLog ~= "" then updateLog else nil,
-		UIVersion = string.lower(asString(raw.UIVersion) or "v3"),
-		AllowUIChoice = raw.AllowUIChoice == true,
 		Web = readWeb(raw.Web),
 		Update = readUpdate(raw.Update),
 	}
@@ -4436,7 +4433,7 @@ function LookupPage.CreateInfraction(userId: number, entry: { Id: string, Record
 			end
 		end)
 	else
-		renderMeta("unknown staff")
+		renderMeta("SRX (automatic)")
 	end
 
 	local idRow = newFrame({ Name = "Id", Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 4, Parent = item })
@@ -4462,7 +4459,7 @@ function LookupPage.CreateInfraction(userId: number, entry: { Id: string, Record
 end
 
 ----------------------------------------------------------------
--- page: logs (chat / commands, live, newest first, capped)
+-- page: logs (chat / commands / security, live, newest first, capped)
 ----------------------------------------------------------------
 type LogEntry = { UserId: number?, Time: number, Text: string, Server: string?, Key: string, Raw: any }
 type LogRow = { Entry: LogEntry, Frame: Frame, Name: string }
@@ -4495,6 +4492,7 @@ do
 	LogsPage.Switch = newSegmented({
 		{ Id = "chat", Label = "Chat" },
 		{ Id = "commands", Label = "Commands" },
+		{ Id = "security", Label = "Security" },
 	}, function(id: string)
 		LogsPage.ShowTab(id)
 	end, { Size = UDim2.fromOffset(0, 38), LayoutOrder = 1, Parent = toolbar })
@@ -4546,6 +4544,7 @@ do
 	end
 	createTab("chat", "GETMSGLOGS", "No chat messages yet.")
 	createTab("commands", "GETCMDLOGS", "No commands have been logged yet.")
+	createTab("security", "GETSECURITYLOGS", "Nobody has been caught exploiting or spamming in this server.")
 end
 
 local function readLogEntry(raw: any): LogEntry?
@@ -5266,24 +5265,8 @@ do
 	})
 	SettingsPage.ThemeState = newStateView(themeCard, 3)
 
-	-- panel version ------------------------------------------------------------------------------
-	SettingsPage.VersionCard = newCard({ Name = "PanelVersion", Visible = false, LayoutOrder = 3, Parent = page })
-	local _, versionActions = newHeader(
-		SettingsPage.VersionCard,
-		"Panel version",
-		"Switch between the classic V2 panel and this V3 panel. The panel reopens in the version you pick.",
-		1
-	)
-	SettingsPage.VersionSwitch = newSegmented({
-		{ Id = "v2", Label = "V2 classic" },
-		{ Id = "v3", Label = "V3" },
-	}, function(id: string)
-		SettingsPage.ChooseVersion(id)
-	end, { Parent = versionActions })
-	SettingsPage.VersionSwitch.Set("v3")
-
 	-- update notifications (only the game's owner gets update info from the server) -----------------
-	SettingsPage.UpdateCard = newCard({ Name = "UpdateNotifications", Visible = false, LayoutOrder = 4, Parent = page })
+	SettingsPage.UpdateCard = newCard({ Name = "UpdateNotifications", Visible = false, LayoutOrder = 3, Parent = page })
 	local _, updateActions = newHeader(
 		SettingsPage.UpdateCard,
 		"Update notifications",
@@ -5357,7 +5340,7 @@ function SettingsPage.TogglePrefixCapture()
 end
 
 function SettingsPage.ApplyPrefix(character: string)
-	-- same conversion as the V2 panel (letters are stored upper case)
+	-- letters are stored upper case
 	local prefix = string.sub(string.upper(character), 1, 1)
 	if prefix == App.Config.Prefix then
 		SettingsPage.SetCapturing(false)
@@ -5521,18 +5504,6 @@ function SettingsPage.RenderThemes()
 	SettingsPage.HighlightTheme()
 end
 
-function SettingsPage.ChooseVersion(id: string)
-	if id == "v3" or not App.Config.AllowUIChoice then
-		SettingsPage.VersionSwitch.Set("v3")
-		return
-	end
-	if fire("SETUIVERSION", id) then
-		toast("Switching to the V2 panel…", "info")
-	else
-		SettingsPage.VersionSwitch.Set("v3")
-	end
-end
-
 function SettingsPage.RenderAbout()
 	local config = App.Config
 	SettingsPage.About["SRX version"].Text = config.Version
@@ -5599,8 +5570,6 @@ function SettingsPage.Render()
 		SettingsPage.PrefixButton.Text = App.Config.Prefix
 	end
 	SettingsPage.RenderThemes()
-	SettingsPage.VersionCard.Visible = App.Config.AllowUIChoice
-	SettingsPage.VersionSwitch.Set("v3")
 	SettingsPage.RenderUpdate()
 end
 
@@ -5809,6 +5778,9 @@ local panelHandlers: { [string]: (...any) -> () } = {
 	end,
 	newcmdlog = function(entry: any)
 		LogsPage.Live("commands", entry)
+	end,
+	newsecuritylog = function(entry: any)
+		LogsPage.Live("security", entry)
 	end,
 	createhelpreq = function(member: any, requestedAt: any)
 		if typeof(member) == "Instance" and member:IsA("Player") then
