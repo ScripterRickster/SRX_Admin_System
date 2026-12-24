@@ -4,7 +4,8 @@
 	Connects this experience to the SRX web panel (https://sr-studios.onrender.com/srx by default):
 	- heartbeats tell the panel which servers are live, which staff are online and which theme each staff member uses
 	- new and removed infractions are mirrored to the panel
-	- bans, unbans, kicks, warnings, announcements and lookups queued on the panel are carried out here
+	- bans, unbans, kicks, warnings, announcements and lookups queued on the panel are carried out here (Roblox filters
+	  everything typed there before players see it)
 	- request spam detected by the remote rate limiter is reported to the panel
 
 	Everything is off until WebSettings.Enabled is true and a connection key is set (see SRXAdminSettings).
@@ -24,15 +25,16 @@ local EVENTS = _G.SRX_EVENTS
 local playerUtil = require(UTILITIES.PlayerUtilities)
 local serverUtil = require(UTILITIES.ServerUtilities)
 local logUtil = require(UTILITIES.LogUtilities)
+local webhookUtil = require(UTILITIES.WebhookUtilities)
 local crossServer = require(UTILITIES.CrossServerUtilities)
 ----------------------------------------------------------------
 local HttpService = game:GetService("HttpService")
 local MessagingService = game:GetService("MessagingService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local TextService = game:GetService("TextService")
 ----------------------------------------------------------------
 local CSC_Event = EVENTS:WaitForChild("CSC_Event")
+local PanelCSC_Event = EVENTS:WaitForChild("PanelCSC_Event")
 ----------------------------------------------------------------
 
 local PROTOCOL_VERSION = 1
@@ -56,12 +58,21 @@ local MAX_LOG_BODY = 250000
 -- the web panel takes up to 200 staff and 1000 removals per request
 local MAX_STAFF_PER_REQUEST = 100
 local MAX_REMOVED_PER_REQUEST = 500
+-- how much is kept of the text typed on the web panel. A ban's reason can be up to 400 characters on Roblox, and
+-- announcements go to the other servers in messages of up to 1 kB
+local MAX_REASON_BYTES = 400
+local MAX_ANNOUNCEMENT_BYTES = 800
+-- the web panel lists a server for 3 minutes after its last heartbeat
+local CONNECTION_TIMEOUT = 180
 -- errors that mean "try again later" rather than "this will never work"
 local RETRYABLE_ERRORS = {rate_limited = true, paused = true, budget = true, network_error = true, server_error = true}
 -- the web panel's actions this version can run (sent with the config, so the panel only offers these)
 local WEB_ACTIONS = {"ban","unban","kick","warn","announce","lookup","deleteInfraction","setRank","command"}
 
 local jobId = game.JobId ~= "" and game.JobId or "studio"
+-- the version of the place this server runs, which tells the web panel whether it's from before an update. Reserved
+-- servers don't say: Team Test servers look the same, and those can run a version that was never published
+local placeVersion = if RunService:IsStudio() or (game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0) then nil else game.PlaceVersion
 
 ----------------------------------------------------------------
 
@@ -72,7 +83,7 @@ local function getWebSettings()
 end
 
 local function getVersion()
-	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.3.0")
+	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.3.1")
 end
 
 local function clamp(value,minimum,maximum,default)
@@ -99,8 +110,11 @@ local state = {
 	PanelUrl = DEFAULT_BASE_URL.."/srx";
 	Authorization = nil; -- "Bearer <key>" or a Secret from the Secrets Store
 
+	ConnectedUntil = 0; -- os.clock() time at which the web panel takes this server off its list without another heartbeat
 	PausedUntil = 0; -- os.clock() time until which no requests are sent (after 429s and server errors)
 	Failures = 0;
+	UploadsPausedUntil = 0; -- the same, for what's sent when the queues are flushed
+	UploadFailures = 0;
 
 	HeartbeatAfter = 60;
 	PollAfter = 10;
@@ -186,19 +200,22 @@ local function colourToHex(colour):string?
 	return nil
 end
 
-local function filterText(text:any,fromUserId:number):string?
+-- text typed on the web panel the way players may see it, or nil when it couldn't be filtered
+local function filterText(text:any,fromUserId:number,maxBytes:number?):string?
 	if typeof(text) ~= "string" then return nil end
-	text = string.sub(text,1,400)
 	if text == "" then return "" end
 
-	local succ,result = pcall(function()
-		local filtered = TextService:FilterStringAsync(text,fromUserId,Enum.TextFilterContext.PublicChat)
-		return filtered:GetNonChatStringForBroadcastAsync()
-	end)
+	local filtered,problem = serverUtil.FilterText(text,fromUserId,maxBytes or MAX_REASON_BYTES)
+	if filtered == nil then
+		logUtil.Warn("WebPanel","Roblox couldn't filter text from the web panel: "..tostring(problem),{Print = "debug"})
+	end
+	return filtered
+end
 
-	if succ then return result end
-	debugWarn("could not filter text from",fromUserId,result)
-	return nil
+-- what players see, for the web panel, when it isn't what was typed there. Roblox shows its own filtered copy of the
+-- reason for bans the web panel already applied through Open Cloud.
+local function shownInstead(typed:any,shown:string,appliedViaCloud:any?):string?
+	return if shown ~= typed and appliedViaCloud ~= true then shown else nil
 end
 
 local function toWireInfraction(record,fallbackId)
@@ -213,6 +230,23 @@ local function toWireInfraction(record,fallbackId)
 		deletable = record.CanDelete == true;
 		source = "game";
 	}
+end
+
+-- the lowest rank that can use the web panel (WebSettings.MinRank, which settings from before SRX 3.3.1 don't have).
+-- Anything that isn't a number leaves only the experience's owner.
+local function minWebRank():number
+	local minRank = getWebSettings().MinRank
+	if minRank == nil then return -math.huge end
+	return tonumber(minRank) or math.huge
+end
+
+-- whether the player can use the web panel. The experience's owner always can; anyone else needs a rank with
+-- CanUsePanel, of at least MinRank, that counts outside of this server.
+module.CanUse = function(plr:Player):boolean
+	local ownerId = tonumber(webhookUtil.getGameOwnerId()) or 0
+	if ownerId ~= 0 and plr.UserId == ownerId then return true end
+	local rankId = tonumber(plr:GetAttribute("SRX_RANKID")) or -math.huge
+	return plr:GetAttribute("SRX_CANUSEPANEL") == true and plr:GetAttribute("SRX_LOCAL_RANK") ~= true and rankId >= minWebRank()
 end
 
 local function isPanelPlayer(plr:Player):boolean
@@ -232,7 +266,7 @@ local function buildStaffEntry(plr:Player)
 		rankId = tonumber(plr:GetAttribute("SRX_RANKID")) or 0;
 		rankName = tostring(plr:GetAttribute("SRX_RANKNAME") or "");
 		rankColour = colourToHex(plr:GetAttribute("SRX_RANKCOLOUR"));
-		canUsePanel = plr:GetAttribute("SRX_CANUSEPANEL") == true;
+		canUsePanel = module.CanUse(plr);
 		isStaff = plr:GetAttribute("SRX_IS_STAFF") == true;
 		theme = {
 			assetId = extractAssetId(plr:GetAttribute("SRX_THEME"));
@@ -246,14 +280,16 @@ end
 -- experience config sent to the web panel (ranks, binds and command levels decide who can do what there)
 
 local function buildConfig()
+	local minRank = minWebRank()
 	local ranks = {}
 	for rankName,rankInfo in pairs(SETTINGS.Ranks or {}) do
-		if typeof(rankInfo) == "table" and tonumber(rankInfo.RankId) ~= nil then
+		local rankId = typeof(rankInfo) == "table" and tonumber(rankInfo.RankId) or nil
+		if rankId ~= nil then
 			table.insert(ranks,{
-				id = tonumber(rankInfo.RankId);
+				id = rankId;
 				name = tostring(rankName);
 				colour = colourToHex(rankInfo.RankColour);
-				canUsePanel = rankInfo.CanUsePanel == true;
+				canUsePanel = rankInfo.CanUsePanel == true and rankId >= minRank; -- what the web panel goes by to let people in
 				isStaff = rankInfo.IsStaffRank == true;
 			})
 		end
@@ -391,7 +427,11 @@ local function broadcastStatusIfChanged()
 	local signature = tostring(status.Enabled)..tostring(status.Connected)..tostring(status.Problem)
 	if signature ~= lastBroadcastStatus then
 		lastBroadcastStatus = signature
-		serverUtil.FireToPanelUsers("webstatus",status)
+		for _,plr in ipairs(Players:GetPlayers()) do
+			if plr:GetAttribute("SRX_CANUSEPANEL") == true and module.CanUse(plr) then
+				PanelCSC_Event:FireClient(plr,"webstatus",status)
+			end
+		end
 	end
 end
 
@@ -434,8 +474,24 @@ local function takeRequestToken():boolean
 	return false
 end
 
-local function pause(seconds:number)
-	state.PausedUntil = math.max(state.PausedUntil,os.clock() + seconds)
+local function pause(seconds:number,isUpload:boolean?)
+	local pausedUntil = os.clock() + seconds
+	if isUpload then
+		state.UploadsPausedUntil = math.max(state.UploadsPausedUntil,pausedUntil)
+	else
+		state.PausedUntil = math.max(state.PausedUntil,pausedUntil)
+	end
+end
+
+-- waits longer after every failure in a row, up to 5 minutes
+local function backOff(isUpload:boolean?)
+	local failures = (if isUpload then state.UploadFailures else state.Failures) + 1
+	if isUpload then
+		state.UploadFailures = failures
+	else
+		state.Failures = failures
+	end
+	pause(math.min(5 * 2 ^ math.min(failures,6),300),isUpload)
 end
 
 local function getHeader(headers,name:string)
@@ -448,10 +504,11 @@ local function getHeader(headers,name:string)
 	return nil
 end
 
--- returns (decoded body, nil) on success or (nil, error code, decoded body)
-local function request(method:string,path:string,body:any?)
+-- returns (decoded body, nil) on success or (nil, error code, decoded body). When the web panel can't take an upload
+-- (isUpload), only the other uploads wait: heartbeats and web actions still go through.
+local function request(method:string,path:string,body:any?,isUpload:boolean?)
 	if not state.Enabled then return nil,"disabled" end
-	if os.clock() < state.PausedUntil then return nil,"paused" end
+	if os.clock() < state.PausedUntil or (isUpload and os.clock() < state.UploadsPausedUntil) then return nil,"paused" end
 
 	local encodedBody = nil
 	if body ~= nil then
@@ -491,8 +548,7 @@ local function request(method:string,path:string,body:any?)
 			disable("HTTP requests are disabled. Turn on \"Allow HTTP Requests\" in Game Settings > Security.")
 			return nil,"http_disabled"
 		end
-		state.Failures += 1
-		pause(math.min(5 * 2 ^ math.min(state.Failures,6),300))
+		backOff(isUpload)
 		debugWarn("request failed:",method,path,message)
 		return nil,"network_error"
 	end
@@ -508,8 +564,9 @@ local function request(method:string,path:string,body:any?)
 	local status = response.StatusCode
 	if status == 429 then
 		local retryAfter = tonumber(getHeader(response.Headers,"retry-after")) or (typeof(decoded) == "table" and tonumber(decoded.retryAfter)) or 30
-		pause(math.clamp(retryAfter,1,600))
-		if typeof(decoded) == "table" and decoded.error == "turned_off" then
+		local turnedOff = typeof(decoded) == "table" and decoded.error == "turned_off"
+		pause(math.clamp(retryAfter,1,600),isUpload and not turnedOff)
+		if turnedOff then
 			markTurnedOff()
 		else
 			debugWarn("rate limited by the web panel for",retryAfter,"seconds")
@@ -519,15 +576,18 @@ local function request(method:string,path:string,body:any?)
 		disable("the web panel rejected the connection key. Create a new key on the web panel and update WebSettings.")
 		return nil,"unauthorized",decoded
 	elseif status >= 500 then
-		state.Failures += 1
-		pause(math.min(5 * 2 ^ math.min(state.Failures,6),300))
+		backOff(isUpload)
 		return nil,"server_error",decoded
 	elseif status >= 400 then
 		local code = typeof(decoded) == "table" and decoded.error or ("http_"..tostring(status))
 		return nil,tostring(code),decoded
 	end
 
-	state.Failures = 0
+	if isUpload then
+		state.UploadFailures = 0
+	else
+		state.Failures = 0
+	end
 	return (typeof(decoded) == "table" and decoded or {}),nil
 end
 
@@ -555,6 +615,7 @@ local function sendHeartbeat(closing:boolean?)
 		server = {
 			jobId = jobId;
 			placeId = game.PlaceId;
+			placeVersion = placeVersion;
 			privateServer = game.PrivateServerId ~= "";
 			playerCount = #Players:GetPlayers();
 			maxPlayers = Players.MaxPlayers;
@@ -570,11 +631,12 @@ local function sendHeartbeat(closing:boolean?)
 		body.config = experienceConfig
 	end
 
-	local response = request("POST","/api/srx/v1/game/heartbeat",body)
+	local response,err = request("POST","/api/srx/v1/game/heartbeat",body)
 	heartbeatInFlight = false
 
 	if response then
 		state.Connected = true
+		state.ConnectedUntil = os.clock() + CONNECTION_TIMEOUT
 		state.Problem = nil
 		state.LastSync = os.time()
 		state.HeartbeatAfter = clamp(response.heartbeatAfter,30,300,60)
@@ -605,7 +667,13 @@ local function sendHeartbeat(closing:boolean?)
 			nextPollAt = 0
 		end
 	elseif state.Enabled then
-		state.Connected = false
+		if os.clock() >= state.ConnectedUntil then
+			state.Connected = false
+		end
+		-- the next one doesn't have to wait for its turn when this one just didn't get through
+		if err ~= nil and RETRYABLE_ERRORS[err] then
+			nextHeartbeatAt = math.min(nextHeartbeatAt,math.max(state.PausedUntil,os.clock() + 10))
+		end
 	end
 
 	broadcastStatusIfChanged()
@@ -642,7 +710,7 @@ local actionHandlers = {}
 actionHandlers.ban = function(targetId:number,params,actorId:number)
 	local reason = filterText(params.reason,actorId)
 	if reason == nil or reason == "" then reason = "No Reason" end
-	local privateReason = typeof(params.privateReason) == "string" and string.sub(params.privateReason,1,1000) or ""
+	local privateReason = typeof(params.privateReason) == "string" and crossServer.Clip(params.privateReason,1000) or ""
 	local days = tonumber(params.durationDays)
 	if days ~= nil and days <= 0 then days = nil end
 
@@ -660,7 +728,7 @@ actionHandlers.ban = function(targetId:number,params,actorId:number)
 		Duration = days and (tostring(days).." Day(s)") or "Permanent";
 		InfractionID = params.infractionId;
 	})
-	return true,{recorded = record ~= nil}
+	return true,{recorded = record ~= nil, shown = shownInstead(params.reason,reason,params.appliedViaCloud)}
 end
 
 actionHandlers.unban = function(targetId:number,params,actorId:number)
@@ -681,7 +749,7 @@ actionHandlers.unban = function(targetId:number,params,actorId:number)
 		Duration = "Not Applicable";
 		InfractionID = params.infractionId;
 	})
-	return true,{recorded = record ~= nil}
+	return true,{recorded = record ~= nil, shown = shownInstead(params.reason,reason)}
 end
 
 actionHandlers.kick = function(targetId:number,params,actorId:number)
@@ -699,13 +767,13 @@ actionHandlers.kick = function(targetId:number,params,actorId:number)
 	local data = {kind = "kick", targetId = targetId, reason = reason}
 	handleBroadcast(data)
 	broadcastToServers(data)
-	return true,{recorded = record ~= nil}
+	return true,{recorded = record ~= nil, shown = shownInstead(params.reason,reason)}
 end
 
 actionHandlers.warn = function(targetId:number,params,actorId:number)
 	local reason = filterText(params.reason,actorId)
 	if reason == nil or reason == "" then
-		return false,"the warning could not be filtered"
+		return false,"Roblox couldn't filter the warning, so it wasn't sent."
 	end
 
 	local record = playerUtil.RecordPlayerInfraction(targetId,{
@@ -720,13 +788,13 @@ actionHandlers.warn = function(targetId:number,params,actorId:number)
 	local data = {kind = "warn", targetId = targetId, actorId = actorId, reason = reason}
 	handleBroadcast(data)
 	broadcastToServers(data)
-	return true,{recorded = record ~= nil}
+	return true,{recorded = record ~= nil, shown = shownInstead(params.reason,reason)}
 end
 
 actionHandlers.announce = function(_targetId:number?,params,actorId:number)
-	local message = filterText(params.message,actorId)
+	local message = filterText(params.message,actorId,MAX_ANNOUNCEMENT_BYTES)
 	if message == nil or message == "" then
-		return false,"the announcement could not be filtered"
+		return false,"Roblox couldn't filter the announcement, so it wasn't sent."
 	end
 
 	local payload = HttpService:JSONEncode({STAFF_ID = actorId, MESSAGE = message})
@@ -737,7 +805,7 @@ actionHandlers.announce = function(_targetId:number?,params,actorId:number)
 		-- MessagingService is unavailable (e.g. in Studio), so at least this server gets the announcement
 		CSC_Event:FireAllClients("announcement",actorId,message)
 	end
-	return true,nil
+	return true,{shown = shownInstead(params.message,message)}
 end
 
 actionHandlers.deleteinfraction = function(targetId:number,params,actorId:number)
@@ -885,14 +953,15 @@ actionHandlers.command = function(targetId:number?,params,actorId:number,action)
 			if typeof(paramInfo) == "table" and string.lower(tostring(paramInfo.Class)) == "user" and string.lower(value) == "all" then
 				return false,"commands from the web panel can't be run on everyone"
 			end
-			parameters[name] = string.sub(value,1,400)
+			-- the web panel allows 400 characters, of up to 4 bytes each
+			parameters[name] = crossServer.Clip(value,1600)
 		end
 	end
 	if not serverUtil.CheckCommandRequirements(info.Parameters or {},parameters) then
 		return false,"the command is missing something it needs"
 	end
 
-	local result = false
+	local result,text = false,nil
 	local relay,target = serverUtil.GetRelay(cmdModule,info)
 	if relay then
 		-- the player's server checks the rank rules with their live rank
@@ -900,7 +969,7 @@ actionHandlers.command = function(targetId:number?,params,actorId:number,action)
 		if userId == nil then
 			return false,"the command is missing its target"
 		end
-		result = serverUtil.RunRelayedCommand(actor,cmdModule,info,parameters,userId)
+		result,text = serverUtil.RunRelayedCommand(actor,cmdModule,info,parameters,userId)
 	else
 		-- the same rank rules as in-game, with the players' live (or saved) ranks
 		local allowed,problem = serverUtil.CheckTargetRanks(actor.RankId,info,parameters,true)
@@ -911,7 +980,7 @@ actionHandlers.command = function(targetId:number?,params,actorId:number,action)
 		result = serverUtil.RunCommand(info,cmdModule,parameters)
 	end
 	if result == true then
-		return true,nil
+		return true,if text then {shown = shownInstead(parameters[relay.Text],text)} else nil
 	end
 	return false,if typeof(result) == "string" then result else "FAILURE"
 end
@@ -1006,6 +1075,8 @@ local function pollActions()
 		-- one at a time and in order, so dependent actions (unbanning and then banning the same player) can't overtake
 		-- each other. The next poll waits for these.
 		for _,action in ipairs(response.actions) do
+			-- a ban or kick can have removed the last player: other servers get the rest a minute later
+			if #Players:GetPlayers() == 0 then break end
 			local succ,problem = pcall(processAction,action)
 			if not succ then
 				debugWarn("could not process a web panel action:",problem)
@@ -1058,7 +1129,7 @@ local function flushQueues()
 
 	if #queuedInfractionEvents > 0 then
 		local batch = takeBatch(queuedInfractionEvents,MAX_EVENTS_PER_REQUEST)
-		local response,err = request("POST","/api/srx/v1/game/infractions",{events = batch})
+		local response,err = request("POST","/api/srx/v1/game/infractions",{events = batch},true)
 		if err ~= nil and RETRYABLE_ERRORS[err] then
 			requeueBatch(queuedInfractionEvents,batch)
 		elseif response then
@@ -1088,7 +1159,7 @@ local function flushQueues()
 			sentRemovals[userId] = true
 		end
 
-		local _,err = request("POST","/api/srx/v1/game/staff",{staff = staff, removed = removed})
+		local _,err = request("POST","/api/srx/v1/game/staff",{staff = staff, removed = removed},true)
 		if err == nil or not RETRYABLE_ERRORS[err] then
 			-- only what was sent: anything queued while the request was out goes next time
 			for userId,entry in pairs(sentStaff) do
@@ -1104,7 +1175,7 @@ local function flushQueues()
 
 	if #queuedIncidents > 0 then
 		local batch = takeBatch(queuedIncidents,MAX_INCIDENTS_PER_REQUEST)
-		local _,err = request("POST","/api/srx/v1/game/incidents",{incidents = batch})
+		local _,err = request("POST","/api/srx/v1/game/incidents",{incidents = batch},true)
 		if err ~= nil and RETRYABLE_ERRORS[err] then
 			requeueBatch(queuedIncidents,batch)
 		end
@@ -1128,7 +1199,7 @@ local function flushQueues()
 			logUtil.ReturnEntries(rest)
 		end
 
-		local response,err = request("POST","/api/srx/v1/game/logs",{logs = batch})
+		local response,err = request("POST","/api/srx/v1/game/logs",{logs = batch},true)
 		if err ~= nil and RETRYABLE_ERRORS[err] then
 			logUtil.ReturnEntries(batch)
 		elseif response then
@@ -1196,8 +1267,8 @@ end
 ----------------------------------------------------------------
 
 local function scheduler()
-	sendHeartbeat(false)
 	nextHeartbeatAt = os.clock() + state.HeartbeatAfter
+	sendHeartbeat(false)
 	nextFlushAt = os.clock() + 5
 	nextPollAt = math.min(nextPollAt,os.clock() + 2)
 
@@ -1212,7 +1283,8 @@ local function scheduler()
 			task.spawn(sendHeartbeat,false)
 		end
 
-		if processActions and now >= nextPollAt then
+		-- an empty server, like one that's closing, has nobody to filter text with: other servers get to do these
+		if processActions and now >= nextPollAt and #Players:GetPlayers() > 0 then
 			nextPollAt = now + state.PollAfter + math.random()
 			task.spawn(pollActions)
 		end
@@ -1288,6 +1360,10 @@ module.Start = function()
 	state.PanelUrl = baseUrl.."/srx"
 	state.Enabled = true
 
+	if web.MinRank ~= nil and tonumber(web.MinRank) == nil then
+		logUtil.Warn("WebPanel","WebSettings.MinRank isn't a rank id (a number), so only the experience's owner can use the web panel.")
+	end
+
 	experienceConfig = buildConfig()
 	experienceConfigHash = hashString(canonicalEncode(experienceConfig))
 
@@ -1316,6 +1392,7 @@ end
 module.Shutdown = function()
 	if not state.Enabled then return end
 	state.PausedUntil = 0
+	state.UploadsPausedUntil = 0
 	flushInFlight = false
 	flushQueues()
 	sendHeartbeat(true)

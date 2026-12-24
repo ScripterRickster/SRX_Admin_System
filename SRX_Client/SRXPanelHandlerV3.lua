@@ -5723,8 +5723,9 @@ function App.Refresh()
 	App.Refreshing = true
 	repeat
 		App.RefreshQueued = false
-		local rawConfig = invoke("GETPANELCONFIG")
+		-- the settings come last, so what the server pushes in the meantime (webstatus, updateinfo) isn't replaced by older ones
 		local rawCommands = invoke("GETCOMMANDS")
+		local rawConfig = invoke("GETPANELCONFIG")
 		if type(rawConfig) == "table" then
 			App.Config = App.NormalizeConfig(rawConfig)
 			App.ConfigLoaded = true

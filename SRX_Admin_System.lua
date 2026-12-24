@@ -848,7 +848,7 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			local _,serverId = webhookUtilities.getServerInfo()
 
 			return {
-				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.3.0");
+				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.3.1");
 				ServerId = serverId;
 				Rank = {Id = rID, Name = rName, Colour = rClr, CanUsePanel = canPanel == true, IsStaff = isStaff == true};
 				Permissions = {
@@ -862,7 +862,7 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 				Prefix = plr:GetAttribute("SRX_PREFIX") or adminSettings.Prefix;
 				CommandCooldown = getCommandCooldown();
 				UpdateLog = getUpdateLog();
-				Web = webUtilities.GetStatus();
+				Web = if webUtilities.CanUse(plr) then webUtilities.GetStatus() else nil; -- without it, the panel doesn't mention the web panel
 				-- only for the game's owner; the latest release is pushed with "updateinfo" once GitHub has answered
 				Update = (function()
 					local info = updateUtilities.GetUpdateInfo(plr)

@@ -63,7 +63,7 @@ module.Execute = function(parameters:table)
 			execSuccess = true
 			
 			
-			-- do whatever here
+			-- do whatever here (text that other players get to see has to go through serverUtil.FilterMessage(executor,text) first)
 		end
 	end
 	

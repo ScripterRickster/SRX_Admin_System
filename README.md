@@ -17,12 +17,12 @@ Modular, configurable, and clean admin system for ROBLOX
 
 Created to replace the old SR Admin System
 
-Features (Version 3.3.0, pre-release):
+Features (Version 3.3.1, pre-release):
 - Clean, organized, and unobfuscated code
 - The standard pre-made commands
 - Modular system that can easily be utilized by other systems if required
 - Built-in clean-looking admin panel (V3). It shows the SR Studios logo, or your own logo and name (`PanelSettings.Branding`), and a loading screen until its data has arrived
-- The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans, infractions and ranks from your browser, in the same theme you use in-game, run its cross-server commands there, and see a Logs page with moderation history, players caught by the anti-exploit, help tickets, joins, chat and the admin system's own messages
+- The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans, infractions and ranks from your browser, in the same theme you use in-game, run its cross-server commands there, and see a Logs page with moderation history, players caught by the anti-exploit, help tickets, joins, chat and the admin system's own messages. You decide which ranks can use it (`WebSettings.MinRank`)
 - Customizable client settings, like themes, chat prefix, and so on
 - Utilizes ROBLOX's Ban API for managing and banning users
 - Protection against players spamming the admin system's remotes, with optional Discord and web panel reports
@@ -104,6 +104,10 @@ Some places are different:
 4. Set `WebSettings.Enabled = true` and turn on **Allow HTTP Requests** in Game Settings > Security, then publish.
 
 Live servers then report themselves to the panel, mirror new infractions, and carry out the bans, unbans, kicks, warnings, announcements, rank changes and commands your staff send from the website. Staff can use the web panel for every experience they have panel access in, and it uses the theme they picked in-game. Optionally, the experience owner can add a Roblox Open Cloud API key (with the user restrictions and data stores permissions for the experience) on the web panel's settings page, so bans apply instantly even when no servers are running and the full ban list comes straight from Roblox.
+
+**Who can use it:** everyone whose rank has `CanUsePanel`. To keep it to higher ranks, set `WebSettings.MinRank` (3.3.1) to the lowest one that should get in: ranks below it can't use the web panel, even with `CanUsePanel`. The experience's owner always can, so make it higher than all of your ranks (like `100`) to keep the web panel to yourself. The web panel's settings page shows which ranks can use it. A change counts as soon as the first updated public or private server starts, even while older ones are still running. If your experience has several places with SRX, change it in all of them and [restart their servers](https://create.roblox.com/docs/projects/update-games#restart-servers), as each place has its own settings.
+
+**What players see is filtered:** announcements, warnings, private messages and the reasons of bans and kicks go through Roblox's text filter before anyone in the game sees them, and the web panel's **Actions** page shows it when the filter changed something. Roblox only filters text for players who are in the server, so when the staff member who wrote it isn't, a player who is stands in for them: the highest ranked staff member there, or anyone else when there's no staff.
 
 Staff who can use `SetRank` can change a player's rank from their page on the web panel. Like `SetRank`, it applies straight away when the player is in a server; with `SaveRanks` on it's also kept for their next visits (or saved for later if they're not in a server), and rank binds still come first. The web panel's **Commands** page lists your cross-server commands so staff can run them from the browser, including your own ones with `CrossServerUse = true`. Those get a stand-in for the staff member as `EXECUTOR` (see `CMD_TEMPLATE`), since they aren't in the server.
 

@@ -173,8 +173,8 @@ module.AI_Services = { -- if you wish to include a "chatbot" in the admin panel 
 	Enabled = false; -- whether this feature is enabled
 	OpenCloudAPI_Key = ""; -- put your OpenRouter API key here
 	MinRank = 0; -- minimum rank required to be able to use this feature if enabled
-	AI_Model = ""; -- the model of which is used through OpenRouter | Ex: "inclusionai/ling-3.0-flash:free"
-	Max_Tokens = 2048; -- how long the response is based on tokens || higher the token amount, the longer the response and vice versa
+	AI_Model = ""; -- the model of which is used through OpenRouter | Ex: "nvidia/nemotron-3.5-super-vl:free"
+	Max_Tokens = 2048; -- how long the response is based on tokens || higher the token amount, the longer the response and vice versa || models that think before they answer (like the example above) use some of these tokens for that, so raise this if you get blank messages
 	FilterAIMessages = true; -- whether to filter AI messages or not through Roblox's Filtering System
 }
 
@@ -238,6 +238,7 @@ module.WebSettings = { -- the SRX web panel: manage bans, infractions, ranks and
 	-- removed from the SR Studios website, and a paid service might be offered in its place. You can host your own copy for free - see "Hosting
 	-- the web panel yourself" in the README (https://github.com/ScripterRickster/SRX_Admin_System#hosting-the-web-panel-yourself)
 	Enabled = false; -- whether this experience talks to the web panel
+	MinRank = 0; -- the minimum rank required to use the web panel (they need CanUsePanel too) || the owner of this experience (or of the group that owns it) can always use it, so make this higher than all of your ranks (like 100) if only they should
 	ConnectionKey = ""; -- the connection key from the web panel ("srxk_...") || anyone with this key can act as your game servers, so never share it or put it in a public place file
 	ConnectionKeySecret = ""; -- recommended instead of ConnectionKey: the name of a secret in your experience's Secrets Store (Creator Dashboard > Secrets) that holds the key, restricted to the web panel's domain
 	BaseUrl = "https://sr-studios.onrender.com"; -- where the web panel is hosted || the SR Studios website, or your own copy (e.g. "https://my-srx-panel.onrender.com")

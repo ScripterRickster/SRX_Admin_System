@@ -101,15 +101,34 @@ module.PlayerActor = function(plr:Player)
 	}
 end
 
-local function filterAs(userId:number,text:string):string?
-	local ok,filtered = pcall(function()
-		return TS:FilterStringAsync(crossServer.Clip(text,500),userId):GetNonChatStringForBroadcastAsync()
+-- whose user id to filter someone's text with. Roblox only filters text for players who are in the server, so for
+-- someone who isn't (like staff on the web panel) a player who is stands in: the highest ranked staff member, or
+-- anyone when there's no staff
+local function filterSender(userId:number):number
+	if game.Players:GetPlayerByUserId(userId) then return userId end
+	local standIn,highest = nil,nil
+	for _,plr in ipairs(game.Players:GetPlayers()) do
+		local rank = plr:GetAttribute("SRX_IS_STAFF") == true and tonumber(plr:GetAttribute("SRX_RANKID")) or -math.huge
+		if standIn == nil or rank > highest then
+			standIn,highest = plr,rank
+		end
+	end
+	return if standIn then standIn.UserId else userId
+end
+
+-- text from userId (who doesn't have to be in the server) the way everyone may see it, cut to maxBytes (500 by default).
+-- nil, and why, when it couldn't be filtered: it can't be shown to players then.
+module.FilterText = function(text:string,userId:number,maxBytes:number?):(string?,string?)
+	local ok,result = pcall(function()
+		return TS:FilterStringAsync(crossServer.Clip(text,maxBytes or 500),filterSender(userId),Enum.TextFilterContext.PublicChat):GetNonChatStringForBroadcastAsync()
 	end)
-	return if ok then filtered else nil
+	if ok then return result,nil end
+	return nil,tostring(result)
 end
 
 -- runs a relayed command (see GetRelay) on targetUserId, in whichever server they're in. actor is from PlayerActor (or
--- the web panel). Returns what a command's Execute would: true, or an SRX status for the notification.
+-- the web panel). Returns what a command's Execute would: true (and the text they got to see, if any), or an SRX status
+-- for the notification.
 module.RunRelayedCommand = function(actor,cmdModule:ModuleScript,info,parameters,targetUserId:number)
 	local relay,target = module.GetRelay(cmdModule,info)
 	if relay == nil or actor.RankId == nil then return false end
@@ -122,7 +141,7 @@ module.RunRelayedCommand = function(actor,cmdModule:ModuleScript,info,parameters
 	if relay.Text then
 		local text = parameters[relay.Text]
 		if text ~= nil and tostring(text) ~= "" then
-			data.text = filterAs(actor.UserId,tostring(text))
+			data.text = module.FilterText(tostring(text),actor.UserId)
 			if data.text == nil then
 				return "MESSAGE COULD NOT BE FILTERED"
 			end
@@ -141,7 +160,7 @@ module.RunRelayedCommand = function(actor,cmdModule:ModuleScript,info,parameters
 
 	local outcome,detail = crossServer.Send(relay.Kind,targetUserId,data)
 	if outcome == "done" then
-		return true
+		return true,data.text
 	elseif outcome == "failed" then
 		return detail
 	elseif outcome == "unreachable" then
@@ -305,7 +324,7 @@ end
 module.FilterMessage = function(plr:Player,msg:string,forClient:boolean)
 	if msg == nil or msg == "" then return msg end
 
-	local filteredRes = TS:FilterStringAsync(msg,plr.UserId)
+	local filteredRes = TS:FilterStringAsync(msg,filterSender(plr.UserId))
 
 	if not forClient then
 		return filteredRes:GetNonChatStringForBroadcastAsync()
@@ -983,7 +1002,8 @@ module.GetAIResponse = function(plr:Player,prompt:string)
 		if response["Success"] then
 			local data = HTTP:JSONDecode(response["Body"])
 
-			local aiResponse = data.choices[1].message.content
+			-- models that think first can use up Max_Tokens before they get to the answer: there's no content then
+			local aiResponse = data.choices[1].message.content or ""
 
 			if AI_Filter_Messages then
 				aiResponse = module.FilterMessage(plr,aiResponse,true)
