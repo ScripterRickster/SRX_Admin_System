@@ -22,7 +22,7 @@ Features (Version 3.3.1, pre-release):
 - The standard pre-made commands
 - Modular system that can easily be utilized by other systems if required
 - Built-in clean-looking admin panel (V3). It shows the SR Studios logo, or your own logo and name (`PanelSettings.Branding`), and a loading screen until its data has arrived
-- The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans, infractions and ranks from your browser, in the same theme you use in-game, run its cross-server commands there, and see a Logs page with moderation history, players caught by the anti-exploit, help tickets, joins, chat and the admin system's own messages. You decide which ranks can use it (`WebSettings.MinRank`)
+- The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans, infractions and ranks from your browser, in the same theme you use in-game, run its cross-server commands there, and see a Logs page with moderation history, players caught by the anti-exploit, help tickets, joins, chat and the admin system's own messages. An Insights page shows how your game is being run, and its owner can export everything. You decide which ranks can use it (`WebSettings.MinRank`)
 - Customizable client settings, like themes, chat prefix, and so on
 - Utilizes ROBLOX's Ban API for managing and banning users
 - Protection against players spamming the admin system's remotes, with optional Discord and web panel reports
@@ -120,10 +120,22 @@ The web panel's **Logs** page shows what your servers log, kept for 30 days and 
 
 Every kind is on by default. Turn any of them off in `WebSettings.Logs`; without that table (settings from before V3), everything is sent. Each server sends at most a set number of entries a minute per kind, and repeated system messages are grouped, so a busy or broken server can't flood the panel.
 
+The web panel's **Insights** page shows how your game is being run over the last 7, 30 or 90 days, compared with the time before, or over the last 12 months:
+
+- **Players:** how many there are on average and at most.
+- **Staff coverage:** how much of the time they play has staff in the same server, by the day and hour, and your busiest times without any.
+- **Infractions:** how many bans, kicks and warnings there are (also per 1,000 hours played), their most common reasons, and players who keep getting them.
+- **Help and anti-exploit:** how many help requests staff answer and how long players wait, help tickets, and what the anti-exploit catches.
+- **Staff activity:** how long each staff member was in game and what they did. Only the owner and staff who can use `SetRank` see this.
+
+All but the infractions are counted from when your servers first connect, and help requests, commands and the anti-exploit come from the logs, so they need those kinds turned on in `WebSettings.Logs`. What Roblox's own [analytics](https://create.roblox.com/docs/production/analytics) already show, like retention and revenue, isn't repeated.
+
+On the **Data** page, the experience's owner can download a **backup** of its infractions, logs, insights, staff list and settings, or a **spreadsheet** of each. A backup can be imported again into the same experience, for example after [moving to your own copy of the web panel](SRX-SELF-HOSTING.md#bringing-your-data-along). That only changes what the web panel shows, never your game. Infractions from before you connected the web panel are only in these files for players who were looked up. They have names, chat messages and private notes in them, so keep them safe.
+
 The web panel rate limits every request. Games and users that keep hitting the limits are blocked for a while and logged for the SR Studios team. SR Studios can also turn the web panel off for an experience: its owner and staff then see that it's turned off, and SRX keeps working in the game itself.
 
 > [!WARNING]
-> The web panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, the web panel will be removed from the SR Studios website, and a paid service might be offered in its place. You can already host your own copy for free (see below), and switching later only means changing `WebSettings.BaseUrl` and reconnecting your experience.
+> The web panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, the web panel will be removed from the SR Studios website, and a paid service might be offered in its place. You can already host your own copy for free (see below), and switching later only means changing `WebSettings.BaseUrl` and reconnecting your experience. Its history can come along as a backup.
 
 ## Hosting the web panel yourself
 
@@ -138,7 +150,7 @@ The web panel is part of the [SR Studios website](https://github.com/ScripterRic
    | `publicurl` | Your panel's address, e.g. `https://my-srx-panel.onrender.com` |
    | `robloxclientid`, `robloxclientsecret` | From your Roblox OAuth app |
    | `mongodb` | A MongoDB connection string (a free MongoDB Atlas cluster works) |
-   | `azuredb` | Optional: an Azure DocumentDB connection string for the long-term history (infractions, the Logs page and the rate-limit logs). Without it, everything is kept in `mongodb` |
+   | `azuredb` | Optional: an Azure DocumentDB connection string for the long-term history (infractions, logs, insights and the rate-limit logs). Without it, everything is kept in `mongodb` |
    | `srxencryptionkey` | A long random secret that encrypts saved Open Cloud keys. Keep it secret, and only change it as described in [Changing the encryption key](SRX-SELF-HOSTING.md#changing-the-encryption-key) |
    | `srxowners` | Optional: your Roblox user id(s), comma-separated, to see your panel's rate-limit logs and connected experiences at `/srx/admin`, and turn the panel off for any of them |
    | `srxencryptionkeyprevious` | Optional, only while changing `srxencryptionkey`: the old key, so saved Open Cloud keys are moved onto the new one |
