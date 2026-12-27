@@ -2254,7 +2254,7 @@ local function readUpdate(raw: any): { [string]: any }?
 	end
 	local latest = asString(raw.Latest)
 	if latest == "" then
-		latest = nil -- GitHub hasn't answered yet
+		latest = nil -- no check has finished yet
 	end
 	return {
 		Current = asString(raw.Current) or "",

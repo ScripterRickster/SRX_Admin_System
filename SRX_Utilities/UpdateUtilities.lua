@@ -6,8 +6,7 @@
 	  (a pre-release) also hear about newer pre-releases.
 	- The owner gets a notification when they join (unless they turned update notifications off in the V3 panel), and
 	  the V3 panel shows them an update card. Nobody else sees any of it.
-	- A server only asks GitHub while the owner is in it, at most every few hours, because GitHub allows few requests
-	  without an account and Roblox servers share their addresses. It needs "Allow HTTP Requests".
+	- A server only looks while the owner is in it, at most every few hours. It needs "Allow HTTP Requests".
 ]]
 
 local HttpService = game:GetService("HttpService")
@@ -28,8 +27,15 @@ local module = {}
 
 ----------------------------------------------------------------
 
--- the newest releases, pre-releases included, so one request finds both the latest full release and the latest pre-release
-local RELEASES_API = "https://api.github.com/repos/ScripterRickster/SRX_Admin_System/releases?per_page=10"
+-- where the list of releases is, pre-releases included. They're asked in this order until one has it, and all of them
+-- answer like GitHub's API. GitHub itself comes last: without an account, it only takes 60 requests an hour from an address,
+-- and Roblox's servers share theirs with thousands of games, so it nearly always turns game servers away (403).
+local SOURCES = {
+	-- .github/workflows/release-list.yml keeps this one up to date
+	{Name = "jsDelivr"; Url = "https://cdn.jsdelivr.net/gh/ScripterRickster/SRX_Admin_System@release-list/releases.json"};
+	{Name = "the SR Studios website"; Url = "https://sr-studios.onrender.com/api/srx/releases"};
+	{Name = "GitHub"; Url = "https://api.github.com/repos/ScripterRickster/SRX_Admin_System/releases?per_page=10"};
+}
 local RELEASES_PAGE = "https://github.com/ScripterRickster/SRX_Admin_System/releases"
 local CHECK_EVERY = 6 * 60 * 60
 local RETRY_AFTER_FAILURE = 30 * 60
@@ -89,7 +95,7 @@ end
 
 ----------------------------------------------------------------
 
--- one release from GitHub's list, or nil for drafts and tags without a version number
+-- one release from a source's list, or nil for drafts and tags without a version number
 local function readRelease(raw:any)
 	if typeof(raw) ~= "table" or typeof(raw.tag_name) ~= "string" or raw.draft == true then
 		return nil
@@ -109,26 +115,27 @@ local function readRelease(raw:any)
 	}
 end
 
-local function fetchReleases()
+-- the releases one of SOURCES has, or nil and what went wrong
+local function askSource(source)
 	local succ,response = pcall(function()
 		return HttpService:RequestAsync({
-			Url = RELEASES_API;
+			Url = source.Url;
 			Method = "GET";
-			Headers = {["Accept"] = "application/vnd.github+json"};
+			Headers = {["Accept"] = "application/json"};
 		})
 	end)
 	if not succ then
-		return nil,tostring(response)
+		return nil,source.Name.." couldn't be reached ("..tostring(response)..")"
 	end
 	if not response.Success then
-		return nil,"GitHub responded with "..tostring(response.StatusCode)
+		return nil,source.Name.." responded with "..tostring(response.StatusCode)
 	end
 
 	local decoded,list = pcall(function()
 		return HttpService:JSONDecode(response.Body)
 	end)
 	if not decoded or typeof(list) ~= "table" then
-		return nil,"GitHub sent an unexpected response"
+		return nil,source.Name.." sent an unexpected response"
 	end
 
 	-- the highest versions, not the most recent releases, so a fix for an older version never counts as the latest
@@ -145,9 +152,23 @@ local function fetchReleases()
 		end
 	end
 	if found.Newest == nil then
-		return nil,"there are no releases on GitHub yet"
+		return nil,source.Name.." has no releases yet"
 	end
 	return found,nil
+end
+
+local function fetchReleases()
+	local problems = {}
+	for _,source in ipairs(SOURCES) do
+		local found,problem = askSource(source)
+		if found then
+			return found,nil
+		end
+		table.insert(problems,problem)
+		-- the others can't be asked either then
+		if string.find(string.lower(problem),"http requests are not enabled",1,true) then break end
+	end
+	return nil,table.concat(problems,", ")
 end
 
 -- the release a game on `currentParts` is compared with: games running something newer than the latest full release
@@ -163,7 +184,7 @@ local function releaseFor(currentParts:{number}?)
 	return stable
 end
 
--- asks GitHub unless it was asked recently (or another check is already running)
+-- looks for new releases unless it did so recently (or another check is already running)
 local function checkForUpdate()
 	if checking then
 		while checking do
@@ -185,9 +206,9 @@ local function checkForUpdate()
 		checkedAt = os.time()
 		failedAt = nil
 	else
-		-- no "Allow HTTP Requests", GitHub's limit for shared server addresses, or no release yet: try again later
+		-- no "Allow HTTP Requests", or none of the sources could be reached: try again later
 		failedAt = os.time()
-		logUtil.Warn("Updates","Couldn't check GitHub for updates: "..tostring(problem),{Print = "debug"})
+		logUtil.Warn("Updates","Couldn't check for updates: "..tostring(problem),{Print = "debug"})
 	end
 end
 

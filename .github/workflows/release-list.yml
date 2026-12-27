@@ -1,0 +1,43 @@
+# Keeps the list of releases that SRX's update checker reads (SRX_Utilities/UpdateUtilities.lua) up to date, on a branch of
+# its own: release-list. Game servers get it through jsDelivr, as GitHub turns nearly all of them away: without an account,
+# its API only takes 60 requests an hour from an address, and Roblox's servers share theirs with thousands of games.
+name: Release list
+
+on:
+  release:
+    types: [published, unpublished, edited, deleted, prereleased, released]
+  # Changing a release from before this file doesn't start it, so it also looks whenever something is pushed
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release-list
+
+jobs:
+  update:
+    if: github.repository_owner == 'ScripterRickster'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update the list
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir list && cd list
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.draft | not) | {tag_name, name, html_url, published_at, prerelease}]' | jq . > releases.json
+          if gh api "repos/$GITHUB_REPOSITORY/contents/releases.json?ref=release-list" -H "Accept: application/vnd.github.raw" 2> /dev/null | cmp -s - releases.json; then
+            echo "The list is up to date."
+            exit 0
+          fi
+          cat releases.json
+          git init -q -b release-list
+          git add releases.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Update the list of releases"
+          git push -q -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" release-list
+          # jsDelivr keeps files for up to 12 hours, unless it's told that they changed
+          curl -fsS --retry 3 --retry-all-errors "https://purge.jsdelivr.net/gh/$GITHUB_REPOSITORY@release-list/releases.json" ||
+            echo "::warning::jsDelivr couldn't be told about the change, so games see it within 12 hours."
