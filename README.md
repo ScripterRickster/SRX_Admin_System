@@ -129,6 +129,8 @@ The experience's owner can delete logs there, one entry at a time or everything 
 
 Players caught spamming the game's remotes can't be deleted. Those reports go away on their own after 90 days.
 
+On the **Actions** page, only the owner can delete finished actions, as they show what staff did too. That just takes them off the list: what they did stays, and ones that are still waiting for a game server can't be deleted. This is logged as well. Finished actions go away on their own after 30 days.
+
 The web panel's **Insights** page shows how your game is being run over the last 7, 30 or 90 days, compared with the time before, or over the last 12 months:
 
 - **Players:** how many there are on average and at most.
