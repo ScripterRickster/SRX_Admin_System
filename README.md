@@ -22,7 +22,7 @@ Features (Version 3.3.3):
 - The standard pre-made commands
 - Modular system that can easily be utilized by other systems if required
 - Built-in clean-looking admin panel (V3). It shows the SRX logo, or your own logo and name (`PanelSettings.Branding`), and a loading screen until its data has arrived
-- The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans, infractions and ranks from your browser, in the same theme you use in-game, run its cross-server commands there, and see a Logs page with moderation history, players caught by the anti-exploit, help tickets, joins, chat and the admin system's own messages. An Insights page shows how your game is being run, and its owner can export everything. You decide which ranks can use it (`WebSettings.MinRank`)
+- The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans, infractions and ranks from your browser, in the same theme you use in-game, run its cross-server commands there, and see all of its infractions and a Logs page with moderation history, players caught by the anti-exploit, help tickets, joins, chat and the admin system's own messages. An Insights page shows how your game is being run, and its owner can export everything. You decide which ranks can use it (`WebSettings.MinRank`)
 - Customizable client settings, like themes, chat prefix, and so on
 - Utilizes ROBLOX's Ban API for managing and banning users
 - Protection against players spamming the admin system's remotes, with optional Discord and web panel reports
@@ -107,6 +107,8 @@ Live servers then report themselves to the panel, mirror new infractions, and ca
 
 **Who can use it:** everyone whose rank has `CanUsePanel`. To keep it to higher ranks, set `WebSettings.MinRank` (3.3.1) to the lowest one that should get in: ranks below it can't use the web panel, even with `CanUsePanel`. The experience's owner always can, so make it higher than all of your ranks (like `100`) to keep the web panel to yourself. The web panel's settings page shows which ranks can use it. A change counts as soon as the first updated public or private server starts, even while older ones are still running. If your experience has several places with SRX, change it in all of them and [restart their servers](https://create.roblox.com/docs/projects/update-games#restart-servers), as each place has its own settings.
 
+**Commands it needs:** keep `Ban`, `Unban`, `Kick`, `Warn`, `GlobalAnnounce` and `SetRank` in your `SRX_Commands` folder. The web panel goes by their ranks (`ExecutionLevel`) to know which staff can do what, so without one of them only the experience's owner can do that there. The web panel shows a warning when any of them is missing, or turned off with `ExecutableCommand = false`.
+
 **What players see is filtered:** announcements, warnings, private messages and the reasons of bans and kicks go through Roblox's text filter before anyone in the game sees them, and the web panel's **Actions** page shows it when the filter changed something. Roblox only filters text for players who are in the server, so when the staff member who wrote it isn't, a player who is stands in for them: the highest ranked staff member there, or anyone else when there's no staff.
 
 Staff who can use `SetRank` can change a player's rank from their page on the web panel. Like `SetRank`, it applies straight away when the player is in a server; with `SaveRanks` on it's also kept for their next visits (or saved for later if they're not in a server), and rank binds still come first. The web panel's **Commands** page lists your cross-server commands so staff can run them from the browser, including your own ones with `CrossServerUse = true`. Those get a stand-in for the staff member as `EXECUTOR` (see `CMD_TEMPLATE`), since they aren't in the server.
@@ -120,6 +122,13 @@ The web panel's **Logs** page shows what your servers log, kept for 30 days and 
 
 Every kind is on by default. Turn any of them off in `WebSettings.Logs`; without that table (settings from before V3), everything is sent. Each server sends at most a set number of entries a minute per kind, and repeated system messages are grouped, so a busy or broken server can't flood the panel.
 
+The experience's owner can delete logs there, one entry at a time or everything the filters show. The web panel's **Infractions** page lists everyone's infractions, where warnings can be deleted (kicks, bans and unbans stay on record). The owner decides on the settings page from which rank staff can do either:
+
+- **Logs:** only the owner, unless they pick a rank. Staff can never delete Moderation entries, as those show what staff did. Every deletion is logged as one of them, so nobody can delete logs without a trace.
+- **Infractions:** the same as in-game (`ManageInfractionRank`), unless they pick something else.
+
+Players caught spamming the game's remotes can't be deleted. Those reports go away on their own after 90 days.
+
 The web panel's **Insights** page shows how your game is being run over the last 7, 30 or 90 days, compared with the time before, or over the last 12 months:
 
 - **Players:** how many there are on average and at most.
@@ -130,7 +139,7 @@ The web panel's **Insights** page shows how your game is being run over the last
 
 All but the infractions are counted from when your servers first connect, and help requests, commands and the anti-exploit come from the logs, so they need those kinds turned on in `WebSettings.Logs`. What Roblox's own [analytics](https://create.roblox.com/docs/production/analytics) already show, like retention and revenue, isn't repeated.
 
-On the **Data** page, the experience's owner can download a **backup** of its infractions, logs, insights, staff list and settings, or a **spreadsheet** of each. A backup can be imported again into the same experience, for example after [moving to your own copy of the web panel](SRX-SELF-HOSTING.md#bringing-your-data-along). That only changes what the web panel shows, never your game. Infractions from before you connected the web panel are only in these files for players who were looked up. They have names, chat messages and private notes in them, so keep them safe.
+On the **Data** page, the experience's owner can download a **backup** of its infractions, logs, insights, staff list and settings, or a **spreadsheet** of each. A backup can be imported again into the same experience, for example after [moving to your own copy of the web panel](SRX-SELF-HOSTING.md#bringing-your-data-along). That only changes what the web panel shows, never your game. Infractions from before you connected the web panel are only in these files for players who were looked up. They have names, chat messages and private notes in them, so keep them safe: you're responsible for the files you download, and SR Studios is not liable for any data leaks caused by exporting data.
 
 The web panel rate limits every request. Games and users that keep hitting the limits are blocked for a while and logged for the SR Studios team. SR Studios can also turn the web panel off for an experience: its owner and staff then see that it's turned off, and SRX keeps working in the game itself.
 
