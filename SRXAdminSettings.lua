@@ -193,7 +193,7 @@ module.DecorativeSettings = {
 
 module.PanelSettings = { 
 	Branding = { -- the logo and name in the top-left corner of the panel (also shown while it loads)
-		Logo = "rbxthumb://type=GroupIcon&id=35835030&w=150&h=150"; -- default: the SR Studios logo || any image ("rbxassetid://123..."), your group's icon ("rbxthumb://type=GroupIcon&id=YOUR GROUP ID&w=150&h=150"), or "" for no logo
+		Logo = "rbxthumb://type=GameIcon&id=8070304115&w=150&h=150"; -- default: the SRX logo || any image ("rbxassetid://123..."), your group's icon ("rbxthumb://type=GroupIcon&id=YOUR GROUP ID&w=150&h=150"), or "" for no logo
 		Title = ""; -- default: "" || text next to the logo, like your game's name
 		Subtitle = ""; -- default: "" || smaller, dimmed text after the title, like "ADMIN"
 	};

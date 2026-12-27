@@ -83,7 +83,7 @@ local function getWebSettings()
 end
 
 local function getVersion()
-	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.3.2")
+	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.3.3")
 end
 
 local function clamp(value,minimum,maximum,default)

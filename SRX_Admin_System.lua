@@ -540,7 +540,9 @@ end
 
 -- the logo and name in the corner of the panel and on its loading screen (PanelSettings.Branding), put on the panel's
 -- ScreenGui so it has them before anything loads
-local DEFAULT_PANEL_LOGO = "rbxthumb://type=GroupIcon&id=35835030&w=150&h=150" -- the SR Studios logo (its Roblox group's icon)
+local DEFAULT_PANEL_LOGO = "rbxthumb://type=GameIcon&id=8070304115&w=150&h=150" -- the SRX logo (the icon of SRX's testing place)
+-- the SR Studios logo was the default until SRX 3.3.2, so settings from before still have it without anyone having chosen it
+local FORMER_DEFAULT_PANEL_LOGO = "rbxthumb://type=GroupIcon&id=35835030&w=150&h=150"
 local function applyPanelBranding(panelGui:ScreenGui)
 	local panelSettings = adminSettings.PanelSettings
 	local branding = typeof(panelSettings) == "table" and panelSettings.Branding or nil
@@ -556,7 +558,11 @@ local function applyPanelBranding(panelGui:ScreenGui)
 		end
 		return string.sub(value,1,maxLength)
 	end
-	panelGui:SetAttribute("SRX_BRAND_LOGO",text(branding.Logo,DEFAULT_PANEL_LOGO,200))
+	local logo = text(branding.Logo,DEFAULT_PANEL_LOGO,200)
+	if logo == FORMER_DEFAULT_PANEL_LOGO then
+		logo = DEFAULT_PANEL_LOGO
+	end
+	panelGui:SetAttribute("SRX_BRAND_LOGO",logo)
 	panelGui:SetAttribute("SRX_BRAND_TITLE",text(branding.Title,"",40))
 	panelGui:SetAttribute("SRX_BRAND_SUBTITLE",text(branding.Subtitle,"",24))
 end
@@ -848,7 +854,7 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			local _,serverId = webhookUtilities.getServerInfo()
 
 			return {
-				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.3.2");
+				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.3.3");
 				ServerId = serverId;
 				Rank = {Id = rID, Name = rName, Colour = rClr, CanUsePanel = canPanel == true, IsStaff = isStaff == true};
 				Permissions = {

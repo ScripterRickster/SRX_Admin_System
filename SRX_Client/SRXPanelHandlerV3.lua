@@ -1195,8 +1195,8 @@ local App = {
 }
 
 -- the logo and name in the corner and on the loading screen (PanelSettings.Branding). The server puts them on the
--- ScreenGui, so they're there before anything loads; the SR Studios logo (its Roblox group's icon) by default.
-local DEFAULT_LOGO = "rbxthumb://type=GroupIcon&id=35835030&w=150&h=150"
+-- ScreenGui, so they're there before anything loads; the SRX logo (the icon of SRX's testing place) by default.
+local DEFAULT_LOGO = "rbxthumb://type=GameIcon&id=8070304115&w=150&h=150"
 local BRANDING = (function()
 	local logo = gui:GetAttribute("SRX_BRAND_LOGO")
 	local title = gui:GetAttribute("SRX_BRAND_TITLE")

@@ -17,11 +17,11 @@ Modular, configurable, and clean admin system for ROBLOX
 
 Created to replace the old SR Admin System
 
-Features (Version 3.3.2, pre-release):
+Features (Version 3.3.3):
 - Clean, organized, and unobfuscated code
 - The standard pre-made commands
 - Modular system that can easily be utilized by other systems if required
-- Built-in clean-looking admin panel (V3). It shows the SR Studios logo, or your own logo and name (`PanelSettings.Branding`), and a loading screen until its data has arrived
+- Built-in clean-looking admin panel (V3). It shows the SRX logo, or your own logo and name (`PanelSettings.Branding`), and a loading screen until its data has arrived
 - The SRX web panel: log in with Roblox at [sr-studios.onrender.com/srx](https://sr-studios.onrender.com/srx), pick one of your experiences and manage its bans, infractions and ranks from your browser, in the same theme you use in-game, run its cross-server commands there, and see a Logs page with moderation history, players caught by the anti-exploit, help tickets, joins, chat and the admin system's own messages. An Insights page shows how your game is being run, and its owner can export everything. You decide which ranks can use it (`WebSettings.MinRank`)
 - Customizable client settings, like themes, chat prefix, and so on
 - Utilizes ROBLOX's Ban API for managing and banning users
@@ -42,7 +42,7 @@ Features (Version 3.3.2, pre-release):
 ## Upgrading to V3
 
 - **Everyone gets the V3 panel.** V3 removed the V1 panel, and 3.3 removes the V2 one. `PanelSettings.UIVersion` and `PanelSettings.AllowPlayerUIChoice` do nothing any more, so you can delete them from your settings.
-- **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `AntiExploitSettings`, `UpdateCheckerSettings`, `PanelSettings.Branding` and `WebhookSettings.SECURITY_LOGS`. Without `AntiExploitSettings`, the anti-exploit is off; without `UpdateCheckerSettings`, the update checker is on; without `PanelSettings.Branding`, the panel shows the SR Studios logo.
+- **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `AntiExploitSettings`, `UpdateCheckerSettings`, `PanelSettings.Branding` and `WebhookSettings.SECURITY_LOGS`. Without `AntiExploitSettings`, the anti-exploit is off; without `UpdateCheckerSettings`, the update checker is on; without `PanelSettings.Branding`, the panel shows the SRX logo.
 - **What updates on its own.** Games that have the package's auto-updates on get the new system (`Core > SystemDefault > SRX_Admin_System`) automatically. Your `SRXAdminSettings`, `SRX_Commands`, `SRX_Loader` and `SRX_CustomizableAssets` are yours and are never replaced, so your changes to them are safe:
   - Old `Ban` commands still ban for the right length (V3 understands the seconds they pass and fixes the duration they write into infractions).
   - Old `Kick`, `Warn`, `Mute`, `Unmute`, `PrivateMessage` and `SetRank` commands reach players in other servers too: SRX does that part itself (3.2). Give a command `CrossServerUse = false` to keep it to its own server.
