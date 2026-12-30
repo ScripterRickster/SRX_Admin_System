@@ -487,6 +487,16 @@ do
 	end
 end
 
+-- the anti-exploit's watchers on the players' side are only there with version 2 of it
+do
+	local watchers = script.SRX_Client:FindFirstChild("AntiExploit")
+	local antiExploitSettings = require(script.SRXAdminSettings).AntiExploitSettings
+	local isUsed = typeof(antiExploitSettings) == "table" and antiExploitSettings.Enabled == true and tonumber(antiExploitSettings.Version) == 2
+	if watchers and not isUsed then
+		watchers:Destroy()
+	end
+end
+
 script.SRX_Client.Parent = game.StarterPlayer.StarterPlayerScripts
 
 local events = script.SRX_Events
@@ -854,7 +864,7 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			local _,serverId = webhookUtilities.getServerInfo()
 
 			return {
-				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.3.3");
+				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.4.0");
 				ServerId = serverId;
 				Rank = {Id = rID, Name = rName, Colour = rClr, CanUsePanel = canPanel == true, IsStaff = isStaff == true};
 				Permissions = {

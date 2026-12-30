@@ -17,7 +17,7 @@ Modular, configurable, and clean admin system for ROBLOX
 
 Created to replace the old SR Admin System
 
-Features (Version 3.3.3):
+Features (Version 3.4.0):
 - Clean, organized, and unobfuscated code
 - The standard pre-made commands
 - Modular system that can easily be utilized by other systems if required
@@ -26,7 +26,8 @@ Features (Version 3.3.3):
 - Customizable client settings, like themes, chat prefix, and so on
 - Utilizes ROBLOX's Ban API for managing and banning users
 - Protection against players spamming the admin system's remotes, with optional Discord and web panel reports
-- Optional feature of an [anti-exploit](#anti-exploit) against speed, teleport, fly, noclip and fling hacks, and against tampering with remotes. Everyone it catches ends up in the security logs
+- Optional feature of an [anti-exploit](#anti-exploit) against speed, teleport, fly, noclip and fling hacks, and against tampering with remotes. There's a basic version and a much stricter one that also watches clicks, prompts and the players' own games. Everyone it catches ends up in the security logs
+- Gates for your own scripts: [`Protect`](#protect-your-own-remotes) only lets through what makes sense from remotes, prompts, clicks and touches
 - Update checker: the game's owner is told in-game (and in the V3 panel) when a newer version of SRX is released, which they or the game can turn off. Games on a pre-release also hear about newer pre-releases; everyone else only hears about full releases
 - Optional feature of including help requests, allowing players to be able to easily communicate with staff
 - Optional feature of utilizing Artificial Intelligience via a chatbot-like panel into the admin system's user-interface to quickly assist staff members with their questions
@@ -42,7 +43,7 @@ Features (Version 3.3.3):
 ## Upgrading to V3
 
 - **Everyone gets the V3 panel.** V3 removed the V1 panel, and 3.3 removes the V2 one. `PanelSettings.UIVersion` and `PanelSettings.AllowPlayerUIChoice` do nothing any more, so you can delete them from your settings.
-- **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `AntiExploitSettings`, `UpdateCheckerSettings`, `PanelSettings.Branding` and `WebhookSettings.SECURITY_LOGS`. Without `AntiExploitSettings`, the anti-exploit is off; without `UpdateCheckerSettings`, the update checker is on; without `PanelSettings.Branding`, the panel shows the SRX logo.
+- **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `AntiExploitSettings`, `UpdateCheckerSettings`, `PanelSettings.Branding` and `WebhookSettings.SECURITY_LOGS`. Without `AntiExploitSettings`, the anti-exploit is off, and without a `Version` in it (settings from before 3.4.0), it's the basic version; without `UpdateCheckerSettings`, the update checker is on; without `PanelSettings.Branding`, the panel shows the SRX logo.
 - **What updates on its own.** Games that have the package's auto-updates on get the new system (`Core > SystemDefault > SRX_Admin_System`) automatically. Your `SRXAdminSettings`, `SRX_Commands`, `SRX_Loader` and `SRX_CustomizableAssets` are yours and are never replaced, so your changes to them are safe:
   - Old `Ban` commands still ban for the right length (V3 understands the seconds they pass and fixes the duration they write into infractions).
   - Old `Kick`, `Warn`, `Mute`, `Unmute`, `PrivateMessage` and `SetRank` commands reach players in other servers too: SRX does that part itself (3.2). Give a command `CrossServerUse = false` to keep it to its own server.
@@ -63,38 +64,105 @@ Features (Version 3.3.3):
 
 ## Anti-exploit
 
-Turn it on with `AntiExploitSettings.Enabled = true`. Everything runs on the server, so exploiters can't switch it off. It has seven checks, each with its own settings:
+Turn it on with `AntiExploitSettings.Enabled = true` and pick one of the two versions with `AntiExploitSettings.Version`:
 
-| Check | Catches |
-| --- | --- |
-| `Speed` | Moving faster than their `WalkSpeed` |
-| `Teleport` | Jumping somewhere else at once |
-| `Fly` | Staying in the air when they should have fallen |
-| `NoClip` | Going through walls |
-| `Fling` | Spinning or moving at speeds that only serve to throw other players around |
-| `Decoys` | Firing remotes that nothing uses, named after what exploiters look for |
-| `Remotes` | Sending the admin system's remotes something no player's game sends, like commands without having the panel |
+- **Version 1** is the basic one. It runs on the server only, with the checks from `Speed` to `Remotes` below. It works like before 3.4.0, with fewer false alarms (see the release notes).
+- **Version 2** (3.4.0) is the advanced one. It has all of those, and watches what players click and use and what happens in their own games. It also puts everything it knows about a player together.
 
-Everyone it catches goes in the **security logs**, together with players spamming the remotes: the **Security** tab on the panel's Logs page, the `SECURITY_LOGS` Discord webhook, and the web panel's Logs page. Staff in the server also get a notification (`NotifyStaff`). What else happens is up to each check's `Action`: `"Log"` (the default) does nothing more, `"SetBack"` puts them back where they were, and `"Kick"` and `"Ban"` do so once they were caught `Strikes` times within `StrikeWindow` seconds (for how they move, everything within 5 seconds counts once).
+Settings from before 3.4.0 have no `Version`, so those games stay on version 1 until you add `Version = 2`. You can go back to `Version = 1` at any time.
+
+| Check | Version | Catches |
+| --- | --- | --- |
+| `Speed` | 1 and 2 | Moving faster than their `WalkSpeed`. Version 2 also notices someone who's only a little too fast, but all the time, and who gets higher faster than anyone can climb |
+| `Teleport` | 1 and 2 | Getting somewhere far away at once |
+| `Fly` | 1 and 2 | Staying in the air when they should have fallen. In version 2 also getting up or onto walls that nobody can climb |
+| `NoClip` | 1 and 2 | Going through walls. In version 2 also getting over walls that nobody can jump over |
+| `Fling` | 1 and 2 | Spinning or moving at speeds that only serve to throw other players around |
+| `Decoys` | 1 and 2 | Firing remotes that nothing uses, named after what exploiters look for. Version 2 adds some with other names in every server |
+| `Remotes` | 1 and 2 | Sending the admin system's remotes something no player's game sends, like commands without having the panel |
+| `Interactions` | 2 | Clicking things from too far away, and using prompts without holding them |
+| `Handshake` | 2 | Stopping, copying or faking SRX's scripts in their game |
+| `Tampering` | 2 | Changing their own game: replaced functions, values changed in its memory, a clock that runs too fast, bigger hitboxes |
+| `Custom` | 2 | What your own scripts [report](#protect-your-own-remotes) |
+| `Suspicion` | 2 | Different kinds of evidence against the same player, added up |
+
+Everyone it catches goes in the **security logs**, together with players spamming the remotes: the **Security** tab on the panel's Logs page, the `SECURITY_LOGS` Discord webhook, and the web panel's Logs page. Staff in the server also get a notification (`NotifyStaff`). What else happens is up to each check's `Action`: `"Log"` (the default) does nothing more, `"SetBack"` puts them back where they were (`Speed`, `Teleport`, `Fly` and `NoClip`), and `"Kick"` and `"Ban"` kick or ban them once they were caught `Strikes` times within `StrikeWindow` seconds (for how they move, everything within 5 seconds counts once).
+
+**Staff are left alone**, and so is everyone else who can open the panel. To try it on yourself, set `IgnoreStaff = false` for a moment.
 
 > [!IMPORTANT]
 > No anti-exploit is always right. Leave every check on `"Log"` for a while and go through the security logs before you let it kick or ban anyone.
 
 > [!NOTE]
-> Since June 2026, Roblox servers sometimes see a player in the wrong place ([report](https://devforum.roblox.com/t/5035329)), so innocent players can look like they teleport, fly or walk through walls. Until Roblox has fixed that, `"Kick"` and `"Ban"` only put players back for `Teleport`, `Fly` and `NoClip`. Set `AntiExploitSettings.AllowPositionKicks = true` if you want those three to kick and ban anyway.
+> Since June 2026, Roblox servers sometimes see a player in the wrong place ([report](https://devforum.roblox.com/t/5035329)), so innocent players can look like they teleport, fly or walk through walls. Until Roblox has fixed that, `"Kick"` and `"Ban"` only put players back for `Teleport`, `Fly` and `NoClip` in version 1. Version 2 puts them back too (also for `Speed`), and only counts it towards a kick or ban when the player's own game shows the same. With `AntiExploitSettings.AllowPositionKicks = true`, all of them count anyway, which will hit innocent players from time to time.
 
-It knows when the game moves players itself: server scripts setting their `CFrame` or velocity, seats, welds, body movers and constraints are all fine, and so are lag, long falls and lifts. Players who are **thrown around by someone else** are reported as well, but that never counts towards a kick or ban, and `"SetBack"` brings them back. What it can't tell apart from an exploit is movement made by LocalScripts. If your game has that:
+It knows when the game moves players itself: server scripts setting their `CFrame` or velocity (in version 2 up to 300 studs a second), seats, welds, body movers and constraints are all fine, and so are lag, long falls and lifts. Version 2 keeps checking players while that happens: they can only get as far as it can have taken them. Players who are **thrown around by someone else** are reported as well, but that never counts towards a kick or ban, and `"SetBack"` brings them back. What it can't tell apart from an exploit is movement made by LocalScripts. If your game has that:
 
 - For **sprinting** and other `WalkSpeed` changes in LocalScripts, set `Checks.Speed.MaxWalkSpeed` to the highest speed they use.
-- For **dashes, launch pads, gliders** and the like, set the attribute `SRX_ANTIEXPLOIT_IGNORE` to `true` on the player from a server script, and take it off again once it's over.
-- For **doors that only open on the player's own screen**, set the same attribute on the door. (Once three different players went through a wall, SRX takes it for such a door by itself.)
+- For **dashes, launch pads, gliders, parachutes, climbing walls** and the like, set the attribute `SRX_ANTIEXPLOIT_IGNORE` to `true` on the player from a server script, and take it off again once it's over.
+- If a LocalScript puts players **somewhere else right after they spawn**, for example at their last checkpoint, set it on them for that moment as well. Without it, version 2 can put them back to where they spawned, but that never counts.
+- For **karts, hoverboards and other vehicles** that LocalScripts drive, with plain `Seat`s or welded to the player, set the same attribute on the vehicle or its model (only version 2 looks at those). Animals, and anything with a `VehicleSeat` or one of Roblox's motors, are fine without it. Only something unanchored that people stand on at more than 50 studs a second needs it when nothing in it says how fast it can get: when it's moved by a force, by a script, or by an `AlignPosition` without a `MaxVelocity`.
+- For **doors that only open on the player's own screen**, set it on the door or its model. Once three different players went through a wall, SRX takes it for such a door by itself. In version 2, that also has to be a fifth of everyone in the server, and a wall with the attribute set to `false`, like the one of a vault, never becomes a door. Doors that a server script opens are fine without it, also with a `NoCollisionConstraint` for a single player.
 
 Some places are different:
 
 - With **StreamingEnabled**, walls can be missing on a player's side for a moment, so `NoClip` never kicks or bans there. It puts players back instead.
-- With **server authority** (`Workspace.AuthorityMode`), the server itself decides where players are and they can't cheat with how they move, so only `Decoys` and `Remotes` are on.
+- With **server authority** (`Workspace.AuthorityMode`), the server itself decides where players are and they can't cheat with how they move, so the checks for how they move are off.
 - With Roblox's **Character Controller Library**, `Speed` goes by the speeds you set there, including sprinting.
-- Players in **seats and vehicles** aren't checked, so it doesn't stop someone from making a car fly.
+- Players in **vehicles**, and on anything else that drives, flies or is an animal, aren't checked, so it doesn't stop someone from making a car fly. The same goes for every seat in version 1, while version 2 keeps an eye on loose chairs.
+
+### How version 2 works
+
+It's made to stop exploiters who have read all of this code. Nothing in it is hidden or obfuscated, and it still works when they know how.
+
+- **The server decides.** What players do is judged by what the server sees. An exploiter can change everything in their own game, but not that. With any `Action` other than `"Log"`, whoever runs too fast, teleports, flies or walks through walls is put back every time, whether it counts against them or not. Whoever goes right back again and again can't move for up to three seconds after that.
+- **Handshakes.** Two small scripts run in every player's game. The server gives each of them a random key and keeps asking them something at random moments. Every answer is signed for that one question, so an old or changed one doesn't fit. If the scripts go silent while the player keeps playing, or leave out some of the questions, that's noticed too.
+- **A catcher on the outside.** The second script runs in a Luau VM of its own, where most exploits don't get to. When the two see different things, someone changed what one of them sees.
+- **Second opinions.** Before `Speed`, `Teleport`, `Fly`, `NoClip` or `Interactions` count, the player's own game has to show the same: that they got there at once, stood on nothing, went through a wall that's really there, or clicked something from that far away. That clears players the server is wrong about, and doors or platforms that are different on their side. An exploiter can lie about it, but is put back either way.
+- **Show me the way.** Exploiters like to pretend that they lag while they walk through a wall. When someone turns up behind a wall after a lag spike, their game has to show the way they took, and the server checks that this way exists, with every wall on it.
+- **Nothing is forgotten.** When someone turns up where they can't be, dashing, sitting down or getting pushed right after that doesn't help them. Until it's clear how they got there, no [gate](#protect-your-own-remotes) lets them through, and if they couldn't have, they're put back.
+- **Not someone else's doing.** Exploiters can throw and push others around. So how someone moves doesn't count while someone or something else is close enough to have caused it. And when something hits a player so fast that the server doesn't even see it, their own game still shows it.
+- **What's normal in your game.** When at least three players, and a quarter of everyone, do the same thing, it's probably how your game works, so it isn't held against anyone. (That goes for everything but `Decoys`, `Remotes` and what your own scripts report.) What `Handshake` and `Tampering` find only counts a minute later: if something breaks for everyone at once, that shows by then.
+- **Suspicion.** One kind of evidence is never enough for this check, however often it happens. It takes at least two, it fades after a while, and it's remembered for an hour after someone leaves, also in your other servers.
+
+What comes from a player's own game (`Interactions`, `Handshake` and `Tampering`) can get them kicked at most, never banned: something can also go wrong there by itself. Touches aren't checked at all, as exploiters can make up those of other players. Use [`Protect`](#protect-your-own-remotes) for them.
+
+### What it can't do
+
+No script can see ESP or aimbots, as those only change what the exploiter sees or where they look. Your game could let people climb walls, so SRX only undoes that once there are at least five others who don't. Walls that aren't higher than about 28 studs could be low enough for your game's own jumps, so SRX lets people over those. And seats take exploiters there from anywhere. So a vault needs a roof, and shouldn't have any seats or cars in it. A door that a script closes can still be walked through for about three seconds, or ten when someone seems to lag, as that's how late players hear about it. And exploiters who work together get a bit further, for example on something the other one moves. Someone who writes a perfect copy of SRX's scripts gets past `Handshake` and `Tampering`, but still has to stay within everything the server checks. The only thing that makes cheating with movement truly impossible is Roblox's [server authority](https://create.roblox.com/docs/projects/server-authority), so use it if your game can.
+
+It also trusts your server scripts: wherever they put a player, that player belongs there. So don't let them set a character's `CFrame` to where it already is, for example to turn it around when someone attacks. Whoever teleports at that very moment looks like your script put them there. Turn them with an `AlignOrientation` instead.
+
+### Protect your own remotes
+
+Most exploits don't fly: they fire your game's remotes, prompts and click detectors with whatever they want. Only your game knows what should be possible there, so SRX has gates for them. What doesn't fit the rules never reaches your code. They work with both versions, and even while the anti-exploit is off.
+
+```lua
+repeat task.wait() until _G.SRX_UTILITIES
+local antiExploit = require(_G.SRX_UTILITIES.AntiExploitUtilities)
+
+game.ReplicatedStorage.BuyItem.OnServerEvent:Connect(antiExploit.Protect({
+	PerSecond = 5; -- how often each player can do this
+	Arguments = {"string","integer"}; -- what has to come along (no NaN, no infinity, nothing extra)
+	Near = workspace.Shop, Distance = 20; -- where they have to be
+	Alive = true;
+	Check = function(player,item,amount) -- and anything else you know
+		return amount >= 1 and amount <= 10
+	end;
+},function(player,item,amount)
+	-- your code, which only gets what makes sense
+end))
+```
+
+It works the same way for `RemoteFunction.OnServerInvoke`, `ProximityPrompt.Triggered`, `ClickDetector.MouseClick` and `Touched` (your function then gets the player, and the part they touched it with). With `Near`, nobody collects your coins from the other side of the map. Teleporting there for a moment doesn't help either: version 2 waits until it's clear that they really are there. It usually is right away, and it never takes more than 8 seconds. (This needs any `Action` but `"Log"` for `Speed`, `Teleport`, `Fly` and `NoClip`.) With `Hold = prompt`, a prompt really takes as long as its `HoldDuration` says, one after another. Every rule is optional; they're all explained at the top of `SRX_Utilities > AntiExploitGates`. (`Distance` without a `Near` raises an error, so a shop that isn't there yet doesn't become one that's open to everyone.)
+
+Your scripts can also tell version 2 about something that's only possible with an exploit. It counts for the `Custom` check and for `Suspicion`:
+
+```lua
+antiExploit.Report(player,"sold more items than they had")
+```
+
+With `Report = true` and a `Name` in its rules, `Protect` does this by itself when someone sends a kind of value that nobody else sends. That someone was too far away is only mentioned in the logs, as the server can be wrong about that.
 
 ## Connecting the SRX web panel
 

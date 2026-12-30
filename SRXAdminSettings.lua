@@ -202,7 +202,7 @@ module.PanelSettings = {
 	
 	UpdateLog = { -- update log description area
 		Enabled = true; -- whether to show the update log inside of the admin panel
-		Text = "SRX Admin V3.3 🔥 | An anti-exploit you can turn on in the settings, with its own page in the logs"; -- description for the update log - supports richtext
+		Text = "SRX Admin V3.4 🔥 | A second, much stricter anti-exploit you can turn on in the settings"; -- description for the update log - supports richtext
 	};
 	
 	CommandConsoleSettings = { -- settings for the built-in command console
@@ -268,46 +268,54 @@ module.SecuritySettings = { -- protection against players spamming the admin sys
 	ReportSpam = true; -- report detected spam to the security logs: the panel's Logs page, and the SECURITY_LOGS webhook and the web panel (when those are turned on)
 };
 
-module.AntiExploitSettings = { -- catches common exploits: speed, teleport, fly, noclip and fling hacks, and players tampering with remotes || everyone it catches goes in the security logs: the panel's Logs page, and the SECURITY_LOGS webhook and the web panel (when those are turned on)
+module.AntiExploitSettings = { -- catches common exploits: speed, teleport, fly, noclip and fling hacks, players tampering with remotes, and a lot more with version 2 || everyone it catches goes in the security logs: the panel's Logs page, and the SECURITY_LOGS webhook and the web panel (when those are turned on)
 	-- NOTE: no anti-exploit is always right. Leave every Action on "Log" at first and look through the security logs for a while, before you let it kick or ban anyone.
 	-- It can't tell movement that LocalScripts make from an exploit: for dashes, launch pads, gliders and so on, set the attribute SRX_ANTIEXPLOIT_IGNORE to true on the
-	-- player (from a server script) while it lasts. Put the same attribute on parts that players may walk through, like doors that only open on their own screen
+	-- player (from a server script) while it lasts, also when a LocalScript puts them somewhere else right after they spawn. Put the same attribute on parts (or models) that players may walk
+	-- through, like doors that only open on their own screen. In version 2, it's also for vehicles that LocalScripts drive, and walls where it's false can never become such a door
 	-- Players who are thrown around by someone else are reported as well, but that never counts towards a kick or ban
 	Enabled = false; -- whether the anti-exploit is on
+	-- Which anti-exploit your game uses (3.4.0 and newer) || without this line, it's 1
+	-- 1 -> the basic one. Everything runs on the server, and it has the checks from Speed to Remotes below
+	-- 2 -> the advanced one. It does all of that, and has the other checks below as well. It also puts two small scripts in every player's game, which the server keeps asking questions. Their answers
+	--      are signed, so it shows when exploiters turn the scripts off or change what they say. With "Kick" and "Ban", it also puts players back for Speed, Teleport, Fly and NoClip every time,
+	--      and whoever goes right back again and again can't move for up to 3 seconds
+	Version = 2;
 	IgnoreStaff = true; -- whether staff, and anyone else who can open the panel, are left alone
 	NotifyStaff = true; -- whether staff in the server get a notification when someone is caught
 	StrikeWindow = 120; -- how many seconds each time someone is caught counts towards Strikes
 	BanDays = 7; -- how many days "Ban" bans someone for || 0 = permanently
 	-- Since June 2026, Roblox servers sometimes see a player in the wrong place (https://devforum.roblox.com/t/5035329), so innocent players can look like they teleport, fly or
-	-- walk through walls. Until Roblox has fixed that, "Kick" and "Ban" only put players back for Teleport, Fly and NoClip
-	AllowPositionKicks = false; -- true -> let those three kick and ban anyway
+	-- walk through walls. Until Roblox has fixed that, "Kick" and "Ban" only put players back for Teleport, Fly and NoClip in version 1. In version 2 they (and Speed) only count when
+	-- the player's own game shows the same
+	AllowPositionKicks = false; -- true -> let them kick and ban anyway, which will hit innocent players from time to time
 
 	Checks = {
-		-- every check has these settings:
+		-- every check has these settings (only Suspicion has a Score instead of Strikes):
 		-- Enabled: whether the check is on
 		-- Action: what happens to someone it catches, besides ending up in the security logs || "Log" -> nothing else, "SetBack" -> they're put back where they were (Speed, Teleport, Fly and NoClip), "Kick" -> they're kicked, "Ban" -> they're banned
 		-- Strikes: how many times it has to catch someone within StrikeWindow before they're kicked or banned || for how they move (Speed to Fling), everything within 5 seconds counts once
 
-		Speed = { -- moving faster than their WalkSpeed
+		Speed = { -- moving faster than their WalkSpeed, and in version 2 also getting higher faster than anyone can climb
 			Enabled = true;
 			Action = "Log";
 			Strikes = 3;
-			Tolerance = 1.3; -- how far over their WalkSpeed is still fine (1.3 = 30%)
+			Tolerance = 1.3; -- how far over their WalkSpeed is still fine (1.3 = 30%) || version 2 also catches whoever is 15% too fast for a whole minute
 			MaxWalkSpeed = 0; -- if LocalScripts change WalkSpeed in your game (like sprinting), the highest they set it to || 0 = they don't
 		};
-		Teleport = { -- jumping somewhere else at once
+		Teleport = { -- getting somewhere far away at once
 			Enabled = true;
 			Action = "Log";
 			Strikes = 3;
 			Distance = 80; -- how many studs at once
 		};
-		Fly = { -- staying in the air when they should have fallen
+		Fly = { -- staying in the air when they should have fallen, and in version 2 also getting up or onto walls that nobody can climb
 			Enabled = true;
 			Action = "Log";
 			Strikes = 3;
 			Seconds = 3; -- for how long
 		};
-		NoClip = { -- going through walls || in places with StreamingEnabled, "Kick" and "Ban" put them back instead, as walls can be missing on a player's side for a moment there
+		NoClip = { -- going through walls, and in version 2 also over walls that nobody can jump over || in places with StreamingEnabled, "Kick" and "Ban" put them back instead, as walls can be missing on a player's side for a moment there
 			Enabled = true;
 			Action = "Log";
 			Strikes = 3;
@@ -321,12 +329,41 @@ module.AntiExploitSettings = { -- catches common exploits: speed, teleport, fly,
 			Enabled = true;
 			Action = "Log";
 			Strikes = 1;
-			Names = {"GiveAdmin","SetPlayerRank","RunServerCommand"}; -- change these to something that fits your game, as exploiters can read this file too
+			Names = {"GiveAdmin","SetPlayerRank","RunServerCommand"}; -- change these to something that fits your game, as exploiters can find the ones above on GitHub
 		};
 		Remotes = { -- requests to the admin system's own remotes that no player's game makes by itself, like running commands without the panel
 			Enabled = true;
 			Action = "Log";
 			Strikes = 3;
+		};
+
+		-- these are only in version 2:
+
+		Interactions = { -- clicking things (ClickDetectors) from too far away, and using prompts without holding them || only counts when the player's own game shows the same, and "Ban" only kicks
+			Enabled = true;
+			Action = "Log";
+			Strikes = 3;
+			ExtraDistance = 25; -- how many studs further away than it should work is still fine, as the server always sees players a bit late
+		};
+		Handshake = { -- SRX's scripts in a player's game stopped answering or left out questions while they kept playing, or someone sent messages in their name || it can also be a problem with their device, so "Ban" only kicks
+			Enabled = true;
+			Action = "Log";
+			Strikes = 1;
+		};
+		Tampering = { -- what exploits change in a player's game: replaced functions, values that changed behind the game's back, a clock that runs too fast, bigger hitboxes || "Ban" only kicks here too
+			Enabled = true;
+			Action = "Log";
+			Strikes = 2;
+		};
+		Custom = { -- what your own server scripts find: require(_G.SRX_UTILITIES.AntiExploitUtilities).Report(player,"what they did")
+			Enabled = true;
+			Action = "Log";
+			Strikes = 3;
+		};
+		Suspicion = { -- different things point at the same player, even when none of them is enough by itself. Every check that's on counts, also with "Log". Half of it is forgotten after 10 minutes, and rejoining or changing servers doesn't help
+			Enabled = true;
+			Action = "Log";
+			Score = 100; -- how much is too much || each time someone is caught adds 20 (Interactions 25, Tampering 30, Decoys 60). One kind of thing adds up to 60 at most, so it always takes at least two
 		};
 	};
 };
