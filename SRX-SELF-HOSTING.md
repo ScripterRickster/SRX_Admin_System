@@ -3,9 +3,9 @@
 <!-- This guide is in both the SR-Studios and SRX_Admin_System repositories. Keep the two copies the same. -->
 
 The SRX Web Panel lets you moderate a Roblox experience that uses the SRX Admin System from your browser: look up
-players, ban, unban, kick and warn them, change their ranks, run your cross-server commands, make announcements, see
-your servers, read your game's logs and see how it's doing, kept in sync with the game. This guide sets up your own copy
-of it, for free.
+players, ban, unban, kick and warn them, write notes about them, answer help tickets, change ranks, run your cross-server
+commands, make announcements, see your servers, read your game's logs and see how it's doing, kept in sync with the game.
+This guide sets up your own copy of it, for free.
 
 > [!WARNING]
 > The SRX Web Panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run
@@ -15,7 +15,11 @@ of it, for free.
 
 Your copy runs only the panel (`npm run srx-panel`): its pages, logging in with Roblox, the game server API, the
 rate-limit logs and the files the pages use. It doesn't include the SR Studios Discord bot, logging in with Discord,
-linking Discord and Roblox accounts, verification or tickets.
+linking Discord and Roblox accounts, verification or the tickets of our Discord server. (The help tickets of your game are
+part of the panel.)
+
+Staff alerts with buttons that work right in Discord need that bot too. On your own copy, put a webhook link in
+`WebhookSettings.STAFF_ALERTS` of your SRXAdminSettings instead: those alerts have links that open your panel.
 
 ## What you need
 
@@ -67,8 +71,8 @@ In MongoDB Atlas, create a free cluster and a database user, then open **Connect
 string (`mongodb+srv://...`) with the user's password filled in. That's `mongodb`. Under **Network Access**, allow
 connections from your host (Render's free instances don't have fixed addresses, so that means `0.0.0.0/0`).
 
-Optionally, the history (infractions, logs and insights from your experiences, and the rate-limit logs) can go to a
-second database, like a free Azure DocumentDB cluster: put its connection string in `azuredb`. Without it, everything is
+Optionally, the history (infractions, notes, help tickets, logs and insights from your experiences, and the rate-limit
+logs) can go to a second database, like a free Azure DocumentDB cluster: put its connection string in `azuredb`. Without it, everything is
 kept in `mongodb`. The Logs pages take the most room: each experience keeps up to 30 days of entries, and at most 230,000
 of them (and 100,000 more from imported backups), so with busy games a free MongoDB Atlas cluster can fill up without the
 second database.
@@ -92,7 +96,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 | `mongodb` | Yes | Your MongoDB connection string |
 | `srxencryptionkey` | Yes | The key from step 5 |
 | `PORT` | Yes | The port to listen on. Render sets it for you; elsewhere, for example `3000` |
-| `azuredb` | No | A second database for infractions, logs, insights and the rate-limit logs (see step 4) |
+| `azuredb` | No | A second database for infractions, notes, help tickets, logs, insights and the rate-limit logs (see step 4) |
 | `srxowners` | No | Your Roblox user ID (or several, comma-separated). They can see the rate-limit logs at `<publicurl>/srx/admin`, and which experiences are connected, and turn your panel off for any of them |
 | `srxencryptionkeyprevious` | No | Only while changing `srxencryptionkey`: the old key (see [Changing the encryption key](#changing-the-encryption-key)) |
 
@@ -133,10 +137,10 @@ bring its history with you:
 2. Connect the experience to your copy (step 7).
 3. On your copy, open the experience's **Data** page and import the backup.
 
-That adds the infractions, logs and insights the old copy knows. The staff list and settings come from your game, so
-they aren't imported. Imported logs are kept for 30 days. Infractions from before the experience was connected are only in
-a backup for players who were looked up, but your game keeps all of them itself: looking a player up on your copy gets
-theirs. Backups only work for the experience they're from. They have names, chat messages and private notes in them, so
+That adds the infractions, notes, help tickets, logs and insights the old copy knows. The staff list and settings come from
+your game, so they aren't imported. Imported logs are kept for 30 days. Infractions and notes from before the experience was
+connected are only in a backup for players who were looked up, but your game keeps all of them itself: looking a player up
+on your copy gets theirs. Backups only work for the experience they're from. They have names, chat messages and private notes in them, so
 keep them safe.
 
 ## Changing the encryption key

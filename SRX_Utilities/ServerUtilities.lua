@@ -276,10 +276,42 @@ local function logCommandRun(plr:Player,commandName:string,c_cmd,params,result,f
 end
 
 -- runs a command: an error counts as the command not working (the player is told it failed) and goes to the log
+-- how long a ban is, from what someone typed: a number of days, or something like "14 days", "2 weeks" or "12h". The Ban
+-- command only knows numbers, and bans for good with everything else, so this is worked out before it runs. The panel shows
+-- how it's meant while someone types, so its DaysIn has to be the same.
+local DAYS_IN = {
+	s = 1 / 86400, sec = 1 / 86400, second = 1 / 86400;
+	m = 1 / 1440, min = 1 / 1440, minute = 1 / 1440;
+	h = 1 / 24, hr = 1 / 24, hour = 1 / 24;
+	d = 1, day = 1;
+	w = 7, wk = 7, week = 7;
+	mo = 30, month = 30;
+	y = 365, yr = 365, year = 365;
+}
+local function banDays(typed:any):any
+	local number,unit = string.match(string.lower(tostring(typed)),"^%s*(%d+%.?%d*)%s*(%a*)")
+	if number == nil then return typed end
+	local days = tonumber(number) * (DAYS_IN[unit] or DAYS_IN[string.gsub(unit,"s$","")] or 1)
+	-- (0 means for good, so what's short doesn't become that)
+	return if days > 0 then tostring(math.max(math.round(days * 1000000) / 1000000,0.00001)) else "0"
+end
+
+-- the days the Ban command that's running (in this thread) was given. One from before V3 hands them on as seconds, and only
+-- this tells whether 7200 are two hours or 7200 days (see BanPlayer in PlayerUtilities)
+local givenBanDays = setmetatable({},{__mode = "k"})
+module.GetGivenBanDays = function():number?
+	return givenBanDays[coroutine.running()]
+end
+
 local function runCommand(c_cmd,cmd_Module:ModuleScript,params)
+	if cmd_Module.Name == "Ban" and params.DURATION ~= nil then
+		params.DURATION = banDays(params.DURATION)
+		givenBanDays[coroutine.running()] = tonumber(params.DURATION)
+	end
 	local ok,result = xpcall(c_cmd.Execute,function(err)
 		return debug.traceback(tostring(err),2)
 	end,params)
+	givenBanDays[coroutine.running()] = nil
 	if ok then return result end
 	local trace = tostring(result)
 	warn("SRX ADMIN SYSTEM | "..cmd_Module.Name.." ran into an error: "..trace)
@@ -292,7 +324,7 @@ end
 module.RunCommand = runCommand
 
 ----------------------------------------------------------------
-local ticketCooldownTracker = {}
+local ticketCooldownTracker = {} -- [userId] = os.clock() from when on they can send another help ticket
 
 local serverUptime = 0
 ----------------------------------------------------------------
@@ -333,6 +365,125 @@ module.FilterMessage = function(plr:Player,msg:string,forClient:boolean)
 	end
 
 
+end
+
+----------------------------------------------------------------
+-- Roblox restricts games where players can hold a conversation outside of its own chat (see
+-- https://create.roblox.com/docs/ui/temporary-limits), admin tools included. So what someone writes for others to see
+-- there (help tickets, their answers, notes about players) goes through its filter, and each person can only do it once a
+-- minute for each of these features.
+local TEXT_COOLDOWN = 60
+local textTurns = {} -- [feature] = {[userId] = os.clock() of their last text}
+module.TextCooldown = TEXT_COOLDOWN
+
+-- takes someone's turn to write something for `feature`. Returns 0, and a function that gives the turn back when nothing
+-- came of it, or how many seconds they still have to wait.
+module.TakeTextTurn = function(plr:Player,feature:string):(number,() -> ())
+	local now = os.clock()
+	local turns = textTurns[feature] or {}
+	textTurns[feature] = turns
+	for userId,at in pairs(turns) do
+		if now - at >= TEXT_COOLDOWN then
+			turns[userId] = nil
+		end
+	end
+
+	local userId = plr.UserId
+	if turns[userId] then
+		return math.ceil(turns[userId] + TEXT_COOLDOWN - now),function() end
+	end
+	turns[userId] = now
+	return 0,function()
+		if turns[userId] == now then
+			turns[userId] = nil
+		end
+	end
+end
+
+-- a user id a player's game sent, or nil when it can't be one
+module.CleanUserId = function(value:any):number?
+	local userId = tonumber(value)
+	return if userId and userId >= 1 and userId <= 2 ^ 53 and userId % 1 == 0 then userId else nil
+end
+
+-- a rank id from the settings: `missing` when it isn't there. When it isn't a number, nobody has it, rather than everyone.
+local toldRankSettings = {}
+module.RankSetting = function(name:string,value:any,missing:number):number
+	if value == nil then return missing end
+	local rankId = tonumber(value)
+	if rankId == nil and not toldRankSettings[name] then
+		toldRankSettings[name] = true
+		logUtilities.Warn("Settings",name.." isn't a rank id (a number), so nobody can use what it's for.")
+	end
+	return rankId or math.huge
+end
+
+-- whether someone is staff with at least this rank and can use the panel. Not with a rank that only counts in this server
+-- (SRX_LOCAL_RANK), as this is for what's the same in all of them.
+module.IsStaffAtLeast = function(plr:Player,minRank:number):boolean
+	local rankId = tonumber(plr:GetAttribute("SRX_RANKID"))
+	return plr:GetAttribute("SRX_IS_STAFF") == true and plr:GetAttribute("SRX_CANUSEPANEL") == true and plr:GetAttribute("SRX_LOCAL_RANK") ~= true and rankId ~= nil and rankId >= minRank
+end
+
+-- text someone typed, without spaces around it. nil when there's nothing (or something else than text), or more than
+-- maxCharacters
+module.CleanInput = function(text:any,maxCharacters:number):string?
+	if typeof(text) ~= "string" or #text > maxCharacters * 4 then return nil end
+	local trimmed = string.match(text,"^%s*(.-)%s*$") or ""
+	local length = utf8.len(trimmed)
+	return if length and length > 0 and length <= maxCharacters then trimmed else nil
+end
+
+----------------------------------------------------------------
+-- reasons staff can pick instead of typing them (PresetReasons in SRXAdminSettings, which older ones don't have)
+local MAX_PRESETS = 50
+local PRESET_COMMANDS = {"Ban","Kick","Warn"} -- the commands of presets that don't say which ones they're for
+local presetReasons = nil
+
+local function readPreset(preset:any)
+	if typeof(preset) == "string" then
+		preset = {Name = preset}
+	end
+	if typeof(preset) ~= "table" then return nil end
+	local reason = module.CleanInput(preset.Reason,400) or module.CleanInput(preset.Name,400)
+	local name = module.CleanInput(preset.Name,50) or (reason and crossServer.Clip(reason,50))
+	if reason == nil or name == nil then return nil end
+
+	local days = tonumber(preset.Duration)
+	if days and days > 0 then
+		days = math.clamp(math.round(days),1,36500)
+	else
+		days = nil -- permanent
+	end
+
+	local commands = {}
+	for _,command in ipairs(if typeof(preset.Commands) == "table" then preset.Commands else PRESET_COMMANDS) do
+		local cmdModule = allCMDS[string.lower(tostring(command))]
+		if cmdModule then
+			table.insert(commands,cmdModule.Name)
+		elseif typeof(preset.Commands) == "table" then
+			logUtilities.Warn("Commands","The preset reason \""..name.."\" is for a command this game doesn't have: "..tostring(command))
+		end
+	end
+	return {Name = name, Reason = reason, Days = days, Commands = commands}
+end
+
+-- { Name, Reason, Days (nil = permanent), Commands (their names) } for each of them
+module.GetPresetReasons = function()
+	if presetReasons then return presetReasons end
+	presetReasons = {}
+	local settings = SETTINGS.PresetReasons
+	if typeof(settings) == "table" and settings.Enabled ~= false and typeof(settings.Reasons) == "table" then
+		for index,preset in ipairs(settings.Reasons) do
+			local read = readPreset(preset)
+			if read == nil then
+				logUtilities.Warn("Commands","Preset reason number "..index.." can't be used: it needs a Name of up to 50 characters (and a Reason of up to 400).")
+			elseif #presetReasons < MAX_PRESETS then
+				table.insert(presetReasons,read)
+			end
+		end
+	end
+	return presetReasons
 end
 
 ----------------------------------------------------------------
@@ -874,12 +1025,18 @@ module.FindRank = function(rank_id,rank_name)
 end
 -----------------------------------------------------------------------------------
 
--- returns the stored value (nil when the key is empty) and whether the read itself succeeded
-module.GetDataFromDDS = function(key,datastore:DataStore)
+-- returns the stored value (nil when the key is empty) and whether the read itself succeeded. What this server read in the
+-- last 4 seconds comes from Roblox's cache, unless it has to be upToDate: for what other servers may have just changed.
+module.GetDataFromDDS = function(key,datastore:DataStore,upToDate:boolean?)
 	local attempt_limit,current_tries,result,succeeded = 3,0,nil,false
+	local options = nil
+	if upToDate then
+		options = Instance.new("DataStoreGetOptions")
+		options.UseCache = false
+	end
 	repeat
 		local succ,res = pcall(function()
-			return datastore:GetAsync(key)
+			return datastore:GetAsync(key,options)
 		end)
 
 		if not succ then
@@ -1256,19 +1413,44 @@ module.AddSpamIncidentListener(function(incident)
 end)
 
 ----------------------------------------------------------------
-local function isUserOnHelpTicketCooldown(plr:Player)
-	if plr == nil then return true end
-	return ticketCooldownTracker[plr.UserId] == true
+-- how many seconds players wait between two help tickets: staff read them in the game, so it's never less than TEXT_COOLDOWN
+module.GetHelpTicketCooldown = function():number
+	local helpTicketSettings = SETTINGS.HelpTickets or SETTINGS.AdministrativeSettings.HelpTickets
+	local configured = typeof(helpTicketSettings) == "table" and tonumber(helpTicketSettings.Cooldown) or 0
+	return math.max(configured,TEXT_COOLDOWN)
 end
 module.SubmitHelpTicket = function(plr:Player,target:string,reason:string,evidence:string,notes:string)
 	local helpTicketSettings = SETTINGS.HelpTickets or SETTINGS.AdministrativeSettings.HelpTickets
-	if helpTicketSettings ~= nil and helpTicketSettings.Enabled and isUserOnHelpTicketCooldown(plr) == false then
+	if helpTicketSettings ~= nil and helpTicketSettings.Enabled then
 		if plr and target then
+			-- 1000 characters, like in the ticket window
 			local function cleanText(value)
 				if value == nil or (typeof(value) ~= "string" and typeof(value) ~= "number") or tostring(value) == "" then
 					return "N/A"
 				end
-				return string.sub(tostring(value),1,1000)
+				local text = crossServer.Clip(tostring(value),2000)
+				local length = utf8.len(text)
+				if length == nil then return "N/A" end
+				return if length > 1000 then string.sub(text,1,utf8.offset(text,1001) - 1) else text
+			end
+			local function tell(message)
+				CSC_Event:FireClient(plr,"NOTIFICATION","HELP TICKET",message)
+			end
+			local function allowAnotherIn(seconds)
+				ticketCooldownTracker[plr.UserId] = os.clock() + seconds
+			end
+
+			for userId,at in pairs(ticketCooldownTracker) do
+				if os.clock() >= at then
+					ticketCooldownTracker[userId] = nil
+				end
+			end
+			local nextAt = ticketCooldownTracker[plr.UserId]
+			if nextAt == math.huge then return end -- the one before this is still being sent
+			if nextAt then
+				local left = math.ceil(nextAt - os.clock())
+				tell("You can send another ticket in "..left.." second"..(if left == 1 then "" else "s")..", so this one wasn't sent.")
+				return
 			end
 
 			reason = cleanText(reason)
@@ -1277,10 +1459,17 @@ module.SubmitHelpTicket = function(plr:Player,target:string,reason:string,eviden
 
 			target = string.sub(tostring(target),1,50)
 
+			-- (before anything that takes a moment, or tickets sent at once would all get through)
+			ticketCooldownTracker[plr.UserId] = math.huge
+
 			local succ,uid = pcall(function()
 				return game.Players:GetUserIdFromNameAsync(target)
 			end)
-			if succ == false then return nil end
+			if succ == false or uid == nil then
+				ticketCooldownTracker[plr.UserId] = nil
+				tell("There's no player with that username, so your ticket wasn't sent.")
+				return nil
+			end
 			local targetUID = uid
 
 			local succ2,targPlrObj = pcall(function()
@@ -1289,11 +1478,17 @@ module.SubmitHelpTicket = function(plr:Player,target:string,reason:string,eviden
 
 
 			if targetUID then
-				ticketCooldownTracker[plr.UserId] = true
-				task.delay(helpTicketSettings.Cooldown,function()
-					ticketCooldownTracker[plr.UserId] = false
-				end)
+				-- (they may have sent one in another server a moment ago)
+				local ticketLogs = SETTINGS.WebhookSettings.HELP_TICKET_LOGS
+				local refused,wait,isLost = require(UTILITIES.TicketUtilities).Open(plr,targetUID,target,reason,evidence,notes)
+				-- (one that couldn't be saved still gets to the staff through the webhook)
+				if refused and not (isLost and typeof(ticketLogs) == "table" and ticketLogs.Enabled) then
+					allowAnotherIn(wait or 10)
+					tell(refused)
+					return
+				end
 
+				allowAnotherIn(module.GetHelpTicketCooldown())
 				logUtilities.HelpTicket(plr,target,targetUID,reason,evidence,notes)
 
 				if succ2 then

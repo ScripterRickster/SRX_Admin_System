@@ -9,7 +9,7 @@
 	  "unreachable"        the other servers couldn't be reached
 
 	Command log entries are shared with every server too (ShareCommandLog / OnCommandLog), so the panel's command log
-	shows the commands run in any server.
+	shows the commands run in any server. Share / OnShared do the same for other things the panels show, like help tickets.
 ]]
 local module = {}
 ----------------------------------------------------------------
@@ -41,9 +41,14 @@ end
 local function serverUtil()
 	return require(UTILITIES.ServerUtilities)
 end
+local function ticketUtil()
+	return require(UTILITIES.TicketUtilities)
+end
 
 local waiting = {} -- [request id] = function(answer)
+local handled = {} -- [request id] = os.clock() when it was done here, as messages can arrive more than once
 local commandLogListeners = {}
+local sharedListeners = {} -- [kind] = {callback, ...}
 local started = false
 ----------------------------------------------------------------
 
@@ -68,9 +73,19 @@ module.Clip = function(text:string,maxBytes:number):string
 	return string.sub(text,1,if ok then stop else maxBytes)
 end
 
+-- text cut so it takes up to maxBytes in a message, where quotes, line breaks and the like take more than one
+module.FitText = function(text:string,maxBytes:number):string
+	local fitted = module.Clip(text,maxBytes)
+	while #fitted > 0 and #HttpService:JSONEncode(fitted) - 2 > maxBytes do
+		fitted = module.Clip(fitted,math.floor(#fitted * 0.8))
+	end
+	return fitted
+end
+
 local function escapeRichText(text:string):string
 	return (string.gsub(text,"[<>&\"']",{["<"] = "&lt;", [">"] = "&gt;", ["&"] = "&amp;", ['"'] = "&quot;", ["'"] = "&apos;"}))
 end
+module.EscapeRichText = escapeRichText
 
 local function textOr(value:any,default:string):string
 	if typeof(value) == "string" and value ~= "" then
@@ -164,6 +179,12 @@ handlers.pm = function(target:Player,data)
 	local message = "<b><font color='#"..colour.."'>"..name.."</font></b> sent: <br/>"..escapeRichText(module.Clip(data.text,MAX_TEXT_BYTES))
 	CSC_Event:FireClient(target,"NOTIFICATION","PRIVATE MESSAGE",message)
 	return true
+end
+
+-- the staff's answer to a help ticket they sent
+handlers.ticketanswer = function(target:Player,data)
+	if ticketUtil().Deliver(target,data) then return true end
+	return false,"FAILURE"
 end
 
 -- like the SetRank command: the target's rank can't be higher than theirs (or as high, with rule "lower": RequireLowerRank
@@ -266,6 +287,17 @@ module.OnCommandLog = function(callback:({any},string) -> ())
 	table.insert(commandLogListeners,callback)
 end
 
+-- tells the other servers something of `kind`. What doesn't fit in a message, or can't be sent, is left out.
+module.Share = function(kind:string,data:{[string]: any})
+	task.spawn(publish,{t = "share", kind = kind, data = data, from = jobId})
+end
+
+-- callback(data) for everything of `kind` the other servers share
+module.OnShared = function(kind:string,callback:({[string]: any}) -> ())
+	sharedListeners[kind] = sharedListeners[kind] or {}
+	table.insert(sharedListeners[kind],callback)
+end
+
 ----------------------------------------------------------------
 
 local function onMessage(packet)
@@ -278,6 +310,13 @@ local function onMessage(packet)
 	if message.t == "run" then
 		local target = Players:GetPlayerByUserId(tonumber(message.user) or 0)
 		if target == nil or typeof(message.id) ~= "string" or typeof(message.kind) ~= "string" then return end
+		for id,at in pairs(handled) do
+			if os.clock() - at > 120 then
+				handled[id] = nil
+			end
+		end
+		if handled[message.id] then return end
+		handled[message.id] = os.clock()
 		local outcome,detail = run(message.kind,target,if typeof(message.data) == "table" then message.data else {})
 		local done = outcome == "done"
 		publish({
@@ -298,6 +337,10 @@ local function onMessage(packet)
 		local from = tostring(message.from or "")
 		for _,callback in ipairs(commandLogListeners) do
 			task.spawn(callback,message.entry,from)
+		end
+	elseif message.t == "share" and typeof(message.data) == "table" then
+		for _,callback in ipairs(sharedListeners[message.kind] or {}) do
+			task.spawn(callback,message.data)
 		end
 	end
 end

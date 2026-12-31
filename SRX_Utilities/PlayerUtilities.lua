@@ -105,7 +105,8 @@ local defaultSettingsTable = {
 -- other systems (like WebUtilities) subscribe here instead of requiring this module in a loop
 local listeners = {
 	--[eventName] = {callback, ...}
-	-- events: "InfractionCreated"(userId, record), "InfractionDeleted"(userId, infractionId, staffId), "StaffUpdated"(plr), "PlayerLeft"(plr)
+	-- events: "InfractionCreated"(userId, record), "InfractionDeleted"(userId, infractionId, staffId), "StaffUpdated"(plr),
+	-- "PlayerReady"(plr) once they joined and their rank and settings are loaded, "PlayerLeft"(plr)
 }
 
 module.AddListener = function(eventName:string,callback:(...any) -> ())
@@ -529,6 +530,7 @@ module.SetupPlayer = function(plr:Player)
 
 		-- everyone is reported, so the web panel also hears about players who are no longer staff
 		notifyListeners("StaffUpdated",plr)
+		notifyListeners("PlayerReady",plr)
 
 
 
@@ -977,11 +979,15 @@ local function decodeInfractions(stored)
 end
 
 -- Ban commands from before V3 wrote the ban length in seconds as if it were days ("604800 Days" for a week). Nobody
--- bans for more than LEGACY_MAX_BAN_DAYS, so bigger numbers are turned back into days.
-local function normalizeLegacyDuration(duration)
+-- bans for more than LEGACY_MAX_BAN_DAYS, so bigger numbers are turned back into days. Shorter bans are only known to be
+-- from such a command by BanPlayer (oldBanDays).
+local oldBanDays:{[number]: number} = {} -- [userId] = how many days their ban really is, until it's recorded
+local function normalizeLegacyDuration(duration,days:number?)
 	if typeof(duration) ~= "string" then return duration end
 	local amount = tonumber(string.match(duration,"^%s*(%d+%.?%d*)%s+Days?%s*$") or string.match(duration,"^%s*(%d+%.?%d*)%s+Day%(s%)%s*$"))
-	if amount and amount > LEGACY_MAX_BAN_DAYS then
+	if amount and days and math.abs(amount - days * LEGACY_SECONDS_PER_DAY) < 1 then
+		return tostring(days).." Day(s)"
+	elseif amount and amount > LEGACY_MAX_BAN_DAYS then
 		local days = math.floor(amount / LEGACY_SECONDS_PER_DAY * 100 + 0.5) / 100
 		local text = if days == math.floor(days) then string.format("%d",days) else tostring(days)
 		return text.." Day(s)"
@@ -1005,11 +1011,14 @@ module.RecordPlayerInfraction = function(userid:number,infracData:table)
 		StaffMemberID = tonumber(infracData["StaffMemberID"]);
 		InfractionType = infracData["InfractionType"];
 		Reason = infracData["Reason"];
-		Duration = normalizeLegacyDuration(infracData["Duration"]);
+		Duration = normalizeLegacyDuration(infracData["Duration"],if infracData["InfractionType"] == "Ban" then oldBanDays[plrID] else nil);
 		CanDelete = infracData["Deletable"] == true;
 		InfractionTime = os.time();
 		InfractionID = infractionID;
 	}
+	if infracData["InfractionType"] == "Ban" then
+		oldBanDays[plrID] = nil
+	end
 
 	local wrote = false
 	local _,updated = serverUtil.UpdateDataInDDS(tostring(plrID),InfractionDDS,function(stored)
@@ -1329,12 +1338,15 @@ module.BanPlayer = function(userid:number,reason:string,privateReason:string,dur
 		end
 
 		-- in days; nothing, 0 or less bans permanently. Ban commands from before V3 (which games keep, as SRX_Commands isn't
-		-- part of the package) pass seconds instead, so values that big can only be seconds
+		-- part of the package) pass seconds instead: values that big, or what the running command was given in seconds
 		local days = tonumber(tostring(duration))
+		local given = serverUtil.GetGivenBanDays()
+		local isOldCommand = days ~= nil and given ~= nil and given > 0 and days ~= given and math.abs(days - given * LEGACY_SECONDS_PER_DAY) < 1
+		oldBanDays[tonumber(tostring(userid)) :: number] = if isOldCommand then given else nil
 		if days == nil or days <= 0 then
 			duration = -1
-		elseif days > LEGACY_MAX_BAN_DAYS then
-			duration = math.floor(days)
+		elseif isOldCommand or days > LEGACY_MAX_BAN_DAYS then
+			duration = math.max(1,math.floor(days))
 		else
 			duration = math.max(1,math.floor(days * 86400))
 		end

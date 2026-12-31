@@ -530,6 +530,9 @@ local webUtilities = require(utilities.WebUtilities)
 local updateUtilities = require(utilities.UpdateUtilities)
 local crossServerUtilities = require(utilities.CrossServerUtilities)
 local antiExploitUtilities = require(utilities.AntiExploitUtilities)
+local ticketUtilities = require(utilities.TicketUtilities)
+local noteUtilities = require(utilities.NoteUtilities)
+local alertUtilities = require(utilities.AlertUtilities)
 ----------------------------------------------------------------
 
 -- V3 is the only panel: it replaced the V1 and V2 ones, so UIVersion in settings from before 3.3 does nothing any more
@@ -836,7 +839,7 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 		elseif param1 == "gethelpticketcd" then
 			local helpTicketSettings = adminSettings.HelpTickets or adminSettings.AdministrativeSettings.HelpTickets
 			if helpTicketSettings ~= nil and helpTicketSettings["Enabled"] then
-				return helpTicketSettings["Cooldown"]
+				return serverUtilities.GetHelpTicketCooldown()
 			end
 			return math.huge
 		elseif param1 == "gethelpticketbg" then
@@ -845,6 +848,23 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 				return helpTicketSettings["BackgroundImage"],helpTicketSettings["BackgroundImageTransparency"]
 			end
 			return "rbxassetid://0"
+		elseif param1 == "getmyhelptickets" then -- (any player's own ones)
+			local tickets = ticketUtilities.GetOwn(plr)
+			return if tickets then {Tickets = tickets} else nil
+		elseif param1 == "gethelptickets" then
+			return ticketUtilities.ListForPanel(plr)
+		elseif param1 == "gethelpticket" then
+			return ticketUtilities.GetForPanel(plr,param2,param3)
+		elseif param1 == "answerhelpticket" then
+			return ticketUtilities.AnswerFromPanel(plr,param2,param3,param4)
+		elseif param1 == "resolvehelpticket" then
+			return ticketUtilities.CloseFromPanel(plr,param2,param3)
+		elseif param1 == "getplayernotes" then
+			return noteUtilities.GetForPanel(plr,param2)
+		elseif param1 == "addplayernote" then
+			return noteUtilities.AddFromPanel(plr,param2,param3)
+		elseif param1 == "deleteplayernote" then
+			return noteUtilities.DeleteFromPanel(plr,param2,param3)
 		elseif param1 == "getplayerinfo" and param2 then
 			if not canUsePanel(plr) then return nil end
 			return plrUtilities.GetPlayerInformation(param2)
@@ -864,7 +884,7 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 			local _,serverId = webhookUtilities.getServerInfo()
 
 			return {
-				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.4.0");
+				Version = tostring(script:GetAttribute("ADMIN_VERSION") or "3.5.0");
 				ServerId = serverId;
 				Rank = {Id = rID, Name = rName, Colour = rClr, CanUsePanel = canPanel == true, IsStaff = isStaff == true};
 				Permissions = {
@@ -872,7 +892,12 @@ CSC_Func.OnServerInvoke = function(plr:Player,param1,param2,param3,param4,param5
 					HelpRequests = canViewHelpRequests(plr);
 					CommandConsole = canUseCommandConsole(plr);
 					ManageInfractions = canManageInfractions(plr);
+					Notes = noteUtilities.CanUse(plr);
+					DeleteNotes = noteUtilities.CanDeleteAll(plr);
+					HelpTickets = ticketUtilities.CanHandle(plr);
 				};
+				PresetReasons = serverUtilities.GetPresetReasons();
+				TextCooldown = serverUtilities.TextCooldown; -- seconds between two notes, or two ticket answers, of someone
 				Theme = {Id = themeId, Transparency = themeTransparency};
 				Themes = getThemeList();
 				Prefix = plr:GetAttribute("SRX_PREFIX") or adminSettings.Prefix;
@@ -1050,6 +1075,7 @@ end
 task.spawn(crossServerUtilities.Start)
 task.spawn(webUtilities.Start)
 task.spawn(updateUtilities.Start)
+task.spawn(alertUtilities.Start)
 task.spawn(antiExploitUtilities.Start)
 
 game:BindToClose(function()

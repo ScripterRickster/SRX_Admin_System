@@ -17,7 +17,7 @@ Modular, configurable, and clean admin system for ROBLOX
 
 Created to replace the old SR Admin System
 
-Features (Version 3.4.0):
+Features (Version 3.5.0):
 - Clean, organized, and unobfuscated code
 - The standard pre-made commands
 - Modular system that can easily be utilized by other systems if required
@@ -30,6 +30,10 @@ Features (Version 3.4.0):
 - Gates for your own scripts: [`Protect`](#protect-your-own-remotes) only lets through what makes sense from remotes, prompts, clicks and touches
 - Update checker: the game's owner is told in-game (and in the V3 panel) when a newer version of SRX is released, which they or the game can turn off. Games on a pre-release also hear about newer pre-releases; everyone else only hears about full releases
 - Optional feature of including help requests, allowing players to be able to easily communicate with staff
+- Optional feature of [help tickets](#help-tickets): players report someone, and staff read, answer and close the tickets on the panel, the web panel or right in Discord
+- [Notes about players](#notes-about-players) that only staff can see, on the panel and the web panel
+- [Preset reasons](#preset-reasons): staff pick "Exploiting · 30 days" instead of typing it every time
+- Optional feature of [staff alerts](#staff-alerts-on-discord): a Discord message when the anti-exploit catches someone, a ticket comes in or a player needs help, with buttons to kick, ban or answer
 - Optional feature of utilizing Artificial Intelligience via a chatbot-like panel into the admin system's user-interface to quickly assist staff members with their questions
 - Optional feature of having overhead tags and chat tags
 - Optional feature to include text slash commands in ROBLOX's default chat
@@ -43,7 +47,7 @@ Features (Version 3.4.0):
 ## Upgrading to V3
 
 - **Everyone gets the V3 panel.** V3 removed the V1 panel, and 3.3 removes the V2 one. `PanelSettings.UIVersion` and `PanelSettings.AllowPlayerUIChoice` do nothing any more, so you can delete them from your settings.
-- **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `AntiExploitSettings`, `UpdateCheckerSettings`, `PanelSettings.Branding` and `WebhookSettings.SECURITY_LOGS`. Without `AntiExploitSettings`, the anti-exploit is off, and without a `Version` in it (settings from before 3.4.0), it's the basic version; without `UpdateCheckerSettings`, the update checker is on; without `PanelSettings.Branding`, the panel shows the SRX logo.
+- **Your old settings keep working.** Every new setting is optional. To use the new features, copy these sections from the new `SRXAdminSettings` into yours: `WebSettings`, `SecuritySettings`, `AntiExploitSettings`, `UpdateCheckerSettings`, `PresetReasons`, `PanelSettings.Branding`, `AdministrativeSettings.PlayerNotes`, `AdministrativeSettings.HelpTickets.HandlerMinRank`, `WebhookSettings.SECURITY_LOGS` and `WebhookSettings.STAFF_ALERTS`. Without `AntiExploitSettings`, the anti-exploit is off, and without a `Version` in it (settings from before 3.4.0), it's the basic version; without `UpdateCheckerSettings`, the update checker is on; without `PanelSettings.Branding`, the panel shows the SRX logo; without `PresetReasons`, there are none to pick; without `PlayerNotes`, staff from rank 1 on can write notes, and whoever can delete infractions can delete other people's; without `STAFF_ALERTS`, there are no alerts.
 - **What updates on its own.** Games that have the package's auto-updates on get the new system (`Core > SystemDefault > SRX_Admin_System`) automatically. Your `SRXAdminSettings`, `SRX_Commands`, `SRX_Loader` and `SRX_CustomizableAssets` are yours and are never replaced, so your changes to them are safe:
   - Old `Ban` commands still ban for the right length (V3 understands the seconds they pass and fixes the duration they write into infractions).
   - Old `Kick`, `Warn`, `Mute`, `Unmute`, `PrivateMessage` and `SetRank` commands reach players in other servers too: SRX does that part itself (3.2). Give a command `CrossServerUse = false` to keep it to its own server.
@@ -61,6 +65,67 @@ Features (Version 3.4.0):
   - `!ban` durations are in days again (they were multiplied twice, so permanent bans failed).
   - `ServerLock` now works (and still lets staff in), and `Unview` no longer needs a target.
   - Logs are kept for the last 500 messages / commands per server and are only sent to players who can open the panel.
+  - A ban's duration can also be written like `14 days`, `2 weeks` or `12 hours` (3.5). Until now, everything but a plain number was a permanent ban.
+  - Players can send one help ticket a minute at most, even if `HelpTickets.Cooldown` is lower (3.5). Staff read them in the game now, and Roblox [restricts games](https://create.roblox.com/docs/ui/temporary-limits) where players can send each other text more often than that outside of its chat.
+
+## Tools for staff
+
+Everything here works in the game by itself. With the [web panel](#connecting-the-srx-web-panel) connected, it's there too, and both always have the same tickets and notes. What's from before you connected it gets there when the player who sent the ticket joins again, or when you look up the player a note is about.
+
+"Staff" are people with a rank that has both `IsStaffRank` and `CanUsePanel`. Ranks that only count in one server, like the ones of private server owners, don't count here.
+
+> [!NOTE]
+> Roblox [restricts games](https://create.roblox.com/docs/ui/temporary-limits) where players can hold a conversation outside of its own chat, and that includes admin tools. So everything typed here goes through Roblox's filter, and in the game, everyone can only send one ticket, one ticket answer and one note a minute. It's also why players can't write back in a ticket: they can send a new one.
+
+### Help tickets
+
+Turn them on with `AdministrativeSettings.HelpTickets.Enabled = true`. Players get a button at the top of their screen to report someone, with a reason, evidence and notes, and see the staff's answers under **Your tickets** in the same window. If you changed the look of that window (`SRX_CustomizableAssets`) before 3.5, copy the new `SRXTicketHandler` script into yours: without it, it doesn't have **Your tickets**.
+
+Staff with at least the rank `HelpTickets.HandlerMinRank` have a **Help Tickets** page on the panel with the open tickets of all servers. They can answer a ticket (up to 10 times), look up both players and close it. The player sees an answer right away, whichever server they're in, or when they join next.
+
+A player can have five open tickets, and their last ten are kept. Tickets that nobody answered or closed for 90 days are closed by themselves.
+
+### Notes about players
+
+The panel's **User Lookup** page has notes about the player, like "warned twice about spamming". Only staff can see them:
+
+- `PlayerNotes.MinRank` is the lowest rank that can read and write them.
+- `PlayerNotes.DeleteRank` is the lowest rank that can delete other people's. Everyone can delete their own.
+
+### Preset reasons
+
+`PresetReasons` in `SRXAdminSettings` has reasons to pick from in the command forms, on the panel and on the web panel. Picking one fills in the reason, and how long a ban lasts. Both can still be changed before it's sent.
+
+```lua
+{Name = "Exploiting"; Reason = "Using exploits or cheats"; Duration = 30; Commands = {"Ban"}};
+```
+
+- `Name` is what staff pick it by, and `Reason` is what the player gets to see. Without a `Reason`, it's the name.
+- `Duration` is in whole days. Without it, a ban is permanent.
+- `Commands` are the commands it's for. Without it, that's `Ban`, `Kick` and `Warn`. Your own commands work too, if they have a parameter called `REASON` (and `DURATION`).
+
+### Staff alerts on Discord
+
+`WebhookSettings.STAFF_ALERTS` sends a message to Discord when there's something to look at right away: the anti-exploit caught someone or a player spams the remotes (`Security`), a help ticket came in (`HelpTickets`), or a player asks for help and there are no staff in their server (`HelpRequests`). It mentions the roles and users in `Mentionable_Ids`. There are two ways to get them:
+
+| | Connect a channel on the web panel | `WebhookLink` |
+| --- | --- | --- |
+| **Set it up** | On the web panel: **Settings > Discord alerts > Connect a Discord channel**. Leave `WebhookLink` empty | Paste a webhook link |
+| **What's in the message** | Buttons that work right in Discord: Kick, Ban, Answer, Close ticket | Links that open the web panel, with the form filled in as far as possible |
+| **Who can use them** | Staff who linked their Discord and Roblox accounts on [the SR Studios website](https://sr-studios.onrender.com/account), with the same ranks and rules as in-game | Staff who can use the web panel |
+
+Discord only allows working buttons in messages of an app, which is why they need a channel connected on the web panel. You don't have to add a bot to your server for it. If you [host the web panel yourself](#hosting-the-web-panel-yourself), or don't use it at all, use a `WebhookLink`.
+
+Someone who keeps getting caught makes one alert every 10 minutes, and another one when they get kicked or banned.
+
+### Where it's kept
+
+Notes and tickets are in your game's DataStore (`DatastoreSettings.DatastoreName`), in two scopes:
+
+- `PLAYERNOTES`: the key is the user ID of the player they're about.
+- `HELPTICKETS`: the key is `u` and the user ID of who sent them. The key `open` lists the open ones of everyone, with both players' names and the start of the reason.
+
+You need that when Roblox asks you to delete a player's data. `open` can be deleted too: tickets are back on the list once the players who sent them join.
 
 ## Anti-exploit
 
@@ -171,7 +236,7 @@ With `Report = true` and a `Name` in its rules, `Protect` does this by itself wh
 3. Store the key. The recommended way is a secret: in the Creator Dashboard open your experience, go to **Secrets**, add a secret (for example `srx_web_key`) with the key as its value and `sr-studios.onrender.com` as the allowed domain, then set `WebSettings.ConnectionKeySecret = "srx_web_key"`. Otherwise put the key in `WebSettings.ConnectionKey` (anyone with the key can act as your game servers, so never publish it).
 4. Set `WebSettings.Enabled = true` and turn on **Allow HTTP Requests** in Game Settings > Security, then publish.
 
-Live servers then report themselves to the panel, mirror new infractions, and carry out the bans, unbans, kicks, warnings, announcements, rank changes and commands your staff send from the website. Staff can use the web panel for every experience they have panel access in, and it uses the theme they picked in-game. Optionally, the experience owner can add a Roblox Open Cloud API key (with the user restrictions and data stores permissions for the experience) on the web panel's settings page, so bans apply instantly even when no servers are running and the full ban list comes straight from Roblox.
+Live servers then report themselves to the panel, mirror new infractions, and carry out the bans, unbans, kicks, warnings, announcements, rank changes, commands, notes and ticket answers your staff send from the website. Staff can use the web panel for every experience they have panel access in, and it uses the theme they picked in-game. Optionally, the experience owner can add a Roblox Open Cloud API key (with the user restrictions and data stores permissions for the experience) on the web panel's settings page, so bans apply instantly even when no servers are running and the full ban list comes straight from Roblox.
 
 **Who can use it:** everyone whose rank has `CanUsePanel`. To keep it to higher ranks, set `WebSettings.MinRank` (3.3.1) to the lowest one that should get in: ranks below it can't use the web panel, even with `CanUsePanel`. The experience's owner always can, so make it higher than all of your ranks (like `100`) to keep the web panel to yourself. The web panel's settings page shows which ranks can use it. A change counts as soon as the first updated public or private server starts, even while older ones are still running. If your experience has several places with SRX, change it in all of them and [restart their servers](https://create.roblox.com/docs/projects/update-games#restart-servers), as each place has its own settings.
 
@@ -179,7 +244,7 @@ Live servers then report themselves to the panel, mirror new infractions, and ca
 
 **What players see is filtered:** announcements, warnings, private messages and the reasons of bans and kicks go through Roblox's text filter before anyone in the game sees them, and the web panel's **Actions** page shows it when the filter changed something. Roblox only filters text for players who are in the server, so when the staff member who wrote it isn't, a player who is stands in for them: the highest ranked staff member there, or anyone else when there's no staff.
 
-Staff who can use `SetRank` can change a player's rank from their page on the web panel. Like `SetRank`, it applies straight away when the player is in a server; with `SaveRanks` on it's also kept for their next visits (or saved for later if they're not in a server), and rank binds still come first. The web panel's **Commands** page lists your cross-server commands so staff can run them from the browser, including your own ones with `CrossServerUse = true`. Those get a stand-in for the staff member as `EXECUTOR` (see `CMD_TEMPLATE`), since they aren't in the server.
+Staff who can use `SetRank` can change a player's rank from their page on the web panel. Like `SetRank`, it applies straight away when the player is in a server; with `SaveRanks` on it's also kept for their next visits (or saved for later if they're not in a server), and rank binds still come first. Notes about players are on their page too, and the **Tickets** page has the help tickets, also the ones closed in the last 30 days (3.5, see [Tools for staff](#tools-for-staff)). The web panel's **Commands** page lists your cross-server commands so staff can run them from the browser, including your own ones with `CrossServerUse = true`. Those get a stand-in for the staff member as `EXECUTOR` (see `CMD_TEMPLATE`), since they aren't in the server.
 
 The web panel's **Logs** page shows what your servers log, kept for 30 days and filterable by kind, player, server and text:
 
@@ -209,7 +274,7 @@ The web panel's **Insights** page shows how your game is being run over the last
 
 All but the infractions are counted from when your servers first connect, and help requests, commands and the anti-exploit come from the logs, so they need those kinds turned on in `WebSettings.Logs`. What Roblox's own [analytics](https://create.roblox.com/docs/production/analytics) already show, like retention and revenue, isn't repeated.
 
-On the **Data** page, the experience's owner can download a **backup** of its infractions, logs, insights, staff list and settings, or a **spreadsheet** of each. A backup can be imported again into the same experience, for example after [moving to your own copy of the web panel](SRX-SELF-HOSTING.md#bringing-your-data-along). That only changes what the web panel shows, never your game. Infractions from before you connected the web panel are only in these files for players who were looked up. They have names, chat messages and private notes in them, so keep them safe: you're responsible for the files you download, and SR Studios is not liable for any data leaks caused by exporting data.
+On the **Data** page, the experience's owner can download a **backup** of its infractions, notes, help tickets, logs, insights, staff list and settings, or a **spreadsheet** of each. A backup can be imported again into the same experience, for example after [moving to your own copy of the web panel](SRX-SELF-HOSTING.md#bringing-your-data-along). That only changes what the web panel shows, never your game. Infractions and notes from before you connected the web panel are only in these files for players who were looked up. They have names, chat messages and private notes in them, so keep them safe: you're responsible for the files you download, and SR Studios is not liable for any data leaks caused by exporting data.
 
 The web panel rate limits every request. Games and users that keep hitting the limits are blocked for a while and logged for the SR Studios team. SR Studios can also turn the web panel off for an experience: its owner and staff then see that it's turned off, and SRX keeps working in the game itself.
 
@@ -229,12 +294,14 @@ The web panel is part of the [SR Studios website](https://github.com/ScripterRic
    | `publicurl` | Your panel's address, e.g. `https://my-srx-panel.onrender.com` |
    | `robloxclientid`, `robloxclientsecret` | From your Roblox OAuth app |
    | `mongodb` | A MongoDB connection string (a free MongoDB Atlas cluster works) |
-   | `azuredb` | Optional: an Azure DocumentDB connection string for the long-term history (infractions, logs, insights and the rate-limit logs). Without it, everything is kept in `mongodb` |
+   | `azuredb` | Optional: an Azure DocumentDB connection string for the long-term history (infractions, notes, help tickets, logs, insights and the rate-limit logs). Without it, everything is kept in `mongodb` |
    | `srxencryptionkey` | A long random secret that encrypts saved Open Cloud keys. Keep it secret, and only change it as described in [Changing the encryption key](SRX-SELF-HOSTING.md#changing-the-encryption-key) |
    | `srxowners` | Optional: your Roblox user id(s), comma-separated, to see your panel's rate-limit logs and connected experiences at `/srx/admin`, and turn the panel off for any of them |
    | `srxencryptionkeyprevious` | Optional, only while changing `srxencryptionkey`: the old key, so saved Open Cloud keys are moved onto the new one |
 
 4. In your game, set `WebSettings.BaseUrl` to your panel's address, then connect your experience on your panel as described above (for a secret, use your panel's domain as the allowed domain).
+
+Everything works on your own copy, apart from [staff alerts](#staff-alerts-on-discord) with buttons: those need the Discord bot of the SR Studios website. Use a `WebhookLink` for alerts instead.
 
 ## License
 

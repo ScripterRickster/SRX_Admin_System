@@ -1,0 +1,3 @@
+# Backups and spreadsheets downloaded from the web panel: they have players' names, chat messages and private notes in them
+/srx-*.json
+/srx-*.csv

@@ -620,6 +620,78 @@ module.FormatAntiExploitWebhook = function(report)
 	return data
 end
 
+-- text players wrote, so Discord doesn't take anything in it for formatting, links or mentions
+local function plain(text:any,maxLength:number):string
+	local escaped = string.gsub(tostring(text),"[\\%*_~`|<>%[%]#@]","\\%0")
+	if #escaped <= maxLength then return escaped end
+	local cut = (utf8.offset(escaped,0,maxLength + 1) or maxLength + 1) - 1
+	return string.sub(escaped,1,cut).."…"
+end
+
+-- a staff alert (see AlertUtilities). linkTo gives the address of something on the web panel, or nil without it
+module.FormatAlertWebhook = function(alert,linkTo:({[string]: any}) -> string?)
+	local titles = {
+		["anti-exploit"] = "Exploit Detected";
+		spam = "Request Spam Detected";
+		ticket = "New Help Ticket";
+		["help-request"] = "A Player Needs Help";
+	}
+	local user,ticket = alert.user,alert.ticket
+	local function profile(userId,username):string
+		return "["..plain(username,50).."](https://www.roblox.com/users/"..tostring(userId).."/profile)"
+	end
+
+	local fields = {
+		{["name"] = if ticket then "REPORTED USER:" else "PLAYER:", ["value"] = profile(user.userId,user.username), ["inline"] = true};
+	}
+	if ticket then
+		table.insert(fields,{["name"] = "REPORTED BY:", ["value"] = profile(ticket.userId,ticket.username), ["inline"] = true})
+		table.insert(fields,{["name"] = "REASON:", ["value"] = plain(ticket.reason,1000), ["inline"] = false})
+		table.insert(fields,{["name"] = "EVIDENCE:", ["value"] = plain(ticket.evidence,1000), ["inline"] = false})
+		table.insert(fields,{["name"] = "NOTES:", ["value"] = plain(ticket.notes,1000), ["inline"] = false})
+	end
+	if alert.action then
+		table.insert(fields,{["name"] = "ACTION TAKEN:", ["value"] = plain(alert.action,200), ["inline"] = true})
+	end
+
+	-- a webhook's messages can't have buttons, so these lead to the web panel
+	local links = {}
+	local function addLink(text:string,place:{[string]: any})
+		local address = linkTo(place)
+		if address then
+			table.insert(links,"["..text.."]("..address..")")
+		end
+	end
+	if ticket then
+		addLink("Answer the ticket",{tab = "tickets", ticket = ticket.id})
+	end
+	addLink("Look them up",{tab = "users", user = user.userId})
+	if alert.kind ~= "help-request" then
+		addLink("Kick",{tab = "users", user = user.userId, ["do"] = "kick"})
+		addLink("Ban",{tab = "users", user = user.userId, ["do"] = "ban"})
+	end
+	if game.PlaceId ~= 0 and game.JobId ~= "" and game.PrivateServerId == "" then
+		table.insert(links,"[Join the server](https://www.roblox.com/games/start?placeId="..tostring(game.PlaceId).."&gameInstanceId="..tostring(game.JobId)..")")
+	end
+	if #links > 0 then
+		table.insert(fields,{["name"] = "WHAT YOU CAN DO:", ["value"] = table.concat(links," · "), ["inline"] = false})
+	end
+	for _,v in ipairs(getDefaultFields()) do
+		table.insert(fields,v)
+	end
+
+	return {
+		["content"] = module.FormatWebhookMentionableIDs("STAFF_ALERTS"),
+		["embeds"] = {{
+			["title"] = titles[alert.kind] or "Staff Alert",
+			["description"] = plain(alert.text,1000),
+			["type"] = "rich",
+			["color"] = tonumber(string.sub(alert.colour,2),16),
+			["fields"] = fields,
+		}}
+	}
+end
+
 module.SendLog = function(wbhkid,data)
 	if wbhkid and data then
 

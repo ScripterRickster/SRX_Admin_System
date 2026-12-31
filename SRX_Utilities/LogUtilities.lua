@@ -313,6 +313,21 @@ ScriptContext.Error:Connect(function(message,stackTrace,scriptInstance)
 end)
 
 ----------------------------------------------------------------
+-- others hear about what's logged, whether the web panel gets it or not: "Security"(info) and "HelpRequest"(plr)
+local listeners = {}
+
+module.AddListener = function(eventName:string,callback:(...any) -> ())
+	listeners[eventName] = listeners[eventName] or {}
+	table.insert(listeners[eventName],callback)
+end
+
+local function notifyListeners(eventName:string,...)
+	for _,callback in ipairs(listeners[eventName] or {}) do
+		task.spawn(callback,...)
+	end
+end
+
+----------------------------------------------------------------
 -- system messages
 
 module.Info = function(source:string,message:any,options:any?)
@@ -351,6 +366,7 @@ end
 
 -- info: {Kind, Actor, Message, Count, Details}
 module.Security = function(info)
+	notifyListeners("Security",info)
 	keep({
 		category = "security";
 		kind = info.Kind;
@@ -506,8 +522,20 @@ module.HelpTicket = function(plr:Player,targetName:string,targetUserId:number?,r
 	end)
 end
 
+-- what staff did with a help ticket. op: "answered" or "closed"
+module.HelpTicketHandled = function(op:string,staff:Player,ticket)
+	keep({
+		category = "helptickets";
+		kind = "ticket-" .. op;
+		actor = person(staff);
+		target = person({userId = ticket.UserId, username = ticket.Username});
+		message = staff.Name .. " " .. op .. " " .. tostring(ticket.Username) .. "'s help ticket about " .. tostring(ticket.TargetName);
+	})
+end
+
 module.HelpRequest = function(plr:Player)
 	if typeof(plr) ~= "Instance" then return end
+	notifyListeners("HelpRequest",plr)
 	keep({category = "helptickets"; kind = "request"; actor = person(plr); message = plr.Name .. " asked for help"})
 end
 

@@ -9,12 +9,13 @@
 		CSC_Func:InvokeServer   GETPANELCONFIG, GETCOMMANDS, GETSERVERUPTIME, GETMOSTUSEDCMDS,
 		                        GETPLAYERINFO, GETPLAYERINFRACTIONS, GETMSGLOGS, GETCMDLOGS,
 		                        GETSECURITYLOGS, GETALLHELPREQUESTS, FILTERCLIENTMSG,
-		                        GETAIRESPONSE
+		                        GETAIRESPONSE, GETPLAYERNOTES, ADDPLAYERNOTE, DELETEPLAYERNOTE,
+		                        GETHELPTICKETS, GETHELPTICKET, ANSWERHELPTICKET, RESOLVEHELPTICKET
 		CSC_Event:FireServer    CLOSEADMINPANEL, CMDACTIVATION, REMOVEINFRACTION, CHANGEPREFIX,
 		                        CHANGETHEME, HANDLEHELPREQ, SWITCH_SERVERS, SETUPDATENOTIFICATIONS
 		PanelCSC_Event (in)     updatepanel, updatepaneltheme, qactupdate, newmsglog, newcmdlog,
 		                        newsecuritylog, createhelpreq, removehelpreq, webstatus,
-		                        updateinfo
+		                        updateinfo, helpticket, playernotes
 
 	The server rate limits remote calls, so any InvokeServer may return nil. Every caller treats nil
 	as "unavailable" and shows an inline empty / retry state instead of erroring.
@@ -101,10 +102,12 @@ local ICONS = {
 	UserLookup = "rbxassetid://99598342440214",
 	Logs = "rbxassetid://16594037445",
 	HelpRequests = "rbxassetid://114650937114400",
+	HelpTickets = "rbxassetid://121820422977145",
 	AI = "rbxassetid://15973637514",
 	Settings = "rbxassetid://124486136725196",
 	Console = "rbxassetid://77295160832268",
 	Infractions = "rbxassetid://112041810865202",
+	Notes = "rbxassetid://16594037445", -- the same list as Logs
 	Close = "rbxassetid://13848851768",
 }
 
@@ -153,6 +156,11 @@ local VALID_PREFIX_KEYS = {
 ----------------------------------------------------------------
 local function trim(value: string): string
 	return string.match(value, "^%s*(.-)%s*$") or ""
+end
+
+-- text with line breaks, for places that only have room for a line or two
+local function singleLine(value: string): string
+	return (string.gsub(trim(value), "%s+", " "))
 end
 
 local RICH_TEXT_ESCAPES = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&apos;" }
@@ -839,6 +847,57 @@ local function newIconButton(
 	return target
 end
 
+-- two-step confirm so a stray tap can't delete or close anything: the first click arms the button for a few seconds, the
+-- second one runs onConfirm, which gets a function to show what's going on ("Deleting…") and, without a text, that the
+-- button can be used again. onArm hears when it gets armed (true) and when nobody confirmed it in time (false)
+local function newConfirmButton(
+	props: { [string]: any },
+	confirmText: string,
+	onConfirm: (setBusy: (busyText: string?) -> ()) -> (),
+	onArm: ((armed: boolean) -> ())?
+): TextButton
+	local idleText = props.Text
+	local armed = false
+	local armedAt = 0
+	local token = 0
+	local target: TextButton
+
+	local function setBusy(busyText: string?)
+		target.Text = busyText or idleText
+		setButtonEnabled(target, busyText == nil)
+	end
+
+	target = newButton(props, "danger", function()
+		if armed and os.clock() - armedAt < 0.4 then
+			return -- the second half of a double click: nobody has read yet what it asks
+		end
+		token += 1
+		if armed then
+			armed = false
+			target.Text = idleText
+			onConfirm(setBusy)
+			return
+		end
+		armed = true
+		armedAt = os.clock()
+		target.Text = confirmText
+		if onArm then
+			onArm(true)
+		end
+		local current = token
+		task.delay(3, function()
+			if armed and token == current and target.Parent then
+				armed = false
+				target.Text = idleText
+				if onArm then
+					onArm(false)
+				end
+			end
+		end)
+	end)
+	return target
+end
+
 local function newCard(props: { [string]: any }?, inset: number?): Frame
 	local card: Frame = newFrame(merge({
 		BackgroundColor3 = THEME.Surface,
@@ -1210,7 +1269,7 @@ end)()
 
 -- page modules (each exposes .Frame plus its own functions)
 local HomePage, CommandsPage, PlayersPage, LookupPage = {}, {}, {}, {}
-local LogsPage, HelpPage, AssistantPage, SettingsPage = {}, {}, {}, {}
+local LogsPage, HelpPage, TicketsPage, AssistantPage, SettingsPage = {}, {}, {}, {}, {}
 
 ----------------------------------------------------------------
 -- window shell
@@ -1425,7 +1484,7 @@ newDivider({
 	Parent = Shell.Rail,
 })
 
-Shell.Nav = newScroll({ Name = "Nav", ScrollBarThickness = 0, Size = UDim2.new(1, -1, 1, -73), Parent = Shell.Rail })
+Shell.Nav = newScroll({ Name = "Nav", ScrollBarThickness = 3, Size = UDim2.new(1, -1, 1, -73), Parent = Shell.Rail })
 addPadding(Shell.Nav, 10, 8)
 addList(Shell.Nav, nil, 4)
 
@@ -1802,7 +1861,7 @@ toast = function(message: string, kind: string?)
 end
 
 ----------------------------------------------------------------
--- modal dialog (used by the command form)
+-- modal dialog (used by the command form and for help tickets)
 ----------------------------------------------------------------
 local Modal = {
 	Connection = nil :: RBXScriptConnection?,
@@ -2060,10 +2119,29 @@ function Nav.Register(definition: PageDefinition): NavPage
 	return page
 end
 
+-- in a low window (640x400, phones) the items get a bit lower too, so as few as possible have to be scrolled to: what's
+-- further down, and the count on it, is easily missed. (At 32 the smallest window shows seven and half of the next one,
+-- which also says that there's more)
+function Nav.Fit()
+	local count = 0
+	for _, page in Nav.Order do
+		if page.Button.Visible then
+			count += 1
+		end
+	end
+	-- without the top bar, the user card, and the padding and the gaps of the list
+	local room = Shell.Holder.AbsoluteSize.Y / math.max(Shell.Scale.Scale, 0.01) - THEME.TopBarHeight - 74 - 20 - 4 * (count - 1)
+	local size = UDim2.new(1, 0, 0, math.clamp(math.floor(room / math.max(count, 1)), 32, 40))
+	for _, page in Nav.Order do
+		page.Button.Size = size
+	end
+end
+
 function Nav.RefreshAvailability()
 	for _, page in Nav.Order do
 		page.Button.Visible = page.Available()
 	end
+	Nav.Fit()
 	local current = if Nav.Current then Nav.Pages[Nav.Current] else nil
 	if current == nil or not current.Available() then
 		Nav.Show("home")
@@ -2150,6 +2228,7 @@ local function updateResponsiveLayout()
 	if collapse ~= Nav.Collapsed then
 		Nav.SetCollapsed(collapse)
 	end
+	Nav.Fit()
 	Shell.ServerChip.Visible = width >= 760
 end
 
@@ -2225,7 +2304,15 @@ Shell.Holder:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateResponsiveLa
 -- data: panel config, commands, command execution
 ----------------------------------------------------------------
 local function readPermissions(raw: any): { [string]: boolean }
-	local permissions = { AI = false, HelpRequests = false, CommandConsole = false, ManageInfractions = false }
+	local permissions = {
+		AI = false,
+		HelpRequests = false,
+		CommandConsole = false,
+		ManageInfractions = false,
+		Notes = false,
+		DeleteNotes = false,
+		HelpTickets = false,
+	}
 	if type(raw) == "table" then
 		for key in permissions do
 			permissions[key] = raw[key] == true
@@ -2289,6 +2376,46 @@ local function fallbackServerId(): string
 	return "Studio"
 end
 
+-- a Unix time from the server; it sends 0 when it doesn't know one
+function App.ReadTime(value: any): number?
+	local unix = asNumber(value)
+	return if unix and unix > 0 then unix else nil
+end
+
+-- reasons staff can pick in command forms (PresetReasons in the settings)
+function App.ReadPresetReasons(raw: any): { any }
+	local presets = {}
+	if type(raw) ~= "table" then
+		return presets
+	end
+	for _, entry in raw do
+		if #presets >= 50 then
+			break
+		end
+		local name = if type(entry) == "table" then trim(asString(entry.Name) or "") else ""
+		if name ~= "" then
+			local reason = trim(asString(entry.Reason) or "")
+			local days = asNumber(entry.Days)
+			local commands: { [string]: boolean } = {}
+			if type(entry.Commands) == "table" then
+				for _, command in entry.Commands do
+					local commandName = asString(command)
+					if commandName then
+						commands[string.lower(commandName)] = true
+					end
+				end
+			end
+			table.insert(presets, {
+				Name = name,
+				Reason = if reason ~= "" then reason else name,
+				Days = if days and days >= 1 then math.min(math.floor(days), 36500) else nil, -- nil = permanent
+				Commands = commands, -- lower case names of the commands it's for
+			})
+		end
+	end
+	return presets
+end
+
 function App.DefaultConfig(): { [string]: any }
 	return {
 		Version = "—",
@@ -2305,6 +2432,8 @@ function App.DefaultConfig(): { [string]: any }
 		Themes = {},
 		Prefix = asString(localPlayer:GetAttribute("SRX_PREFIX")) or "!",
 		CommandCooldown = 5,
+		TextCooldown = 60, -- seconds between two notes, and between two ticket answers, of the same person
+		PresetReasons = {},
 		UpdateLog = nil,
 		Web = nil,
 		Update = nil,
@@ -2338,6 +2467,8 @@ function App.NormalizeConfig(raw: { [string]: any }): { [string]: any }
 		Themes = themes,
 		Prefix = asString(raw.Prefix) or fallback.Prefix,
 		CommandCooldown = math.clamp(asNumber(raw.CommandCooldown) or fallback.CommandCooldown, 0, 3600),
+		TextCooldown = math.clamp(math.ceil(asNumber(raw.TextCooldown) or fallback.TextCooldown), 1, 3600),
+		PresetReasons = App.ReadPresetReasons(raw.PresetReasons),
 		UpdateLog = if updateLog and updateLog ~= "" then updateLog else nil,
 		Web = readWeb(raw.Web),
 		Update = readUpdate(raw.Update),
@@ -2613,6 +2744,251 @@ function App.ExecuteCommand(command: any, values: { [string]: string }): boolean
 	App.UpdateCooldown()
 	toast("Command sent: " .. command.Name, "success")
 	return true
+end
+
+-- returns a function that runs `run` a moment after it's called. Calls in the meantime are folded into that run, so a burst
+-- of events doesn't become a burst of requests
+function App.Fold(seconds: number, run: () -> ()): () -> ()
+	local waiting = false
+	return function()
+		if waiting then
+			return
+		end
+		waiting = true
+		task.delay(seconds, function()
+			waiting = false
+			run()
+		end)
+	end
+end
+
+----------------------------------------------------------------
+-- composers: what staff write notes and ticket answers with. The server takes one of each every App.Config.TextCooldown
+-- seconds from the same person (Roblox's rule for text that others get to see), so the button counts down to the next one
+----------------------------------------------------------------
+type TextComposer = {
+	Name: string, -- of the button
+	Idle: string, -- what the button says while it can be pressed
+	Placeholder: string,
+	Empty: string, -- said when there's nothing to send yet
+	Failed: string, -- said when the server didn't answer
+	Request: (text: string, key: any) -> any, -- sends it and returns the server's answer
+	Taken: (answer: any, key: any) -> (), -- runs when the server took it...
+	Refused: ((key: any) -> ())?, -- ...and when it said no, unless it's only too early
+
+	Key: any, -- the player or the ticket it's written for
+	Drafts: { [any]: string }, -- what's written for each of them and not sent yet
+	Sending: any, -- the key of what's being sent right now
+	ReadyAt: number, -- os.clock() from when the next one can be sent
+	Shown: number, -- the seconds on the button
+	Locked: boolean,
+	Box: TextBox?,
+	Button: TextButton?,
+}
+
+local Composer = { MaxLength = 500, All = {} :: { TextComposer } }
+
+function Composer.New(options: { [string]: any }): TextComposer
+	local composer: any = merge({ Drafts = {}, ReadyAt = 0, Shown = 0, Locked = false }, options)
+	table.insert(Composer.All, composer)
+	return composer
+end
+
+-- how many can be sent, for the line under the text box
+function Composer.Pace(): string
+	local seconds = App.Config.TextCooldown
+	return if seconds == 60 then "one a minute" else string.format("one every %d seconds", seconds)
+end
+
+function Composer.SecondsLeft(composer: TextComposer): number
+	return math.ceil(math.max(0, composer.ReadyAt - os.clock()))
+end
+
+function Composer.Paint(composer: TextComposer)
+	local left = Composer.SecondsLeft(composer)
+	composer.Shown = left
+	local box, target = composer.Box, composer.Button
+	if box then
+		-- what's being sent can't be changed any more
+		box.TextEditable = not composer.Locked and (composer.Sending == nil or composer.Sending ~= composer.Key)
+	end
+	if target then
+		target.Text = if composer.Sending ~= nil
+			then "Sending…"
+			elseif left > 0 then string.format("Wait %ds", left)
+			else composer.Idle
+		setButtonEnabled(target, not composer.Locked and composer.Sending == nil and left == 0)
+	end
+end
+
+-- runs every frame like App.UpdateCooldown: only repaints when the shown number of seconds changes
+function Composer.Tick()
+	for _, composer in Composer.All do
+		if composer.Button and Composer.SecondsLeft(composer) ~= composer.Shown then
+			Composer.Paint(composer)
+		end
+	end
+end
+
+-- keeps what's written, so it's still there after the dialog was closed or someone else was looked up
+function Composer.Save(composer: TextComposer)
+	local box, key = composer.Box, composer.Key
+	if box and key ~= nil then
+		composer.Drafts[key] = if trim(box.Text) ~= "" then box.Text else nil
+	end
+end
+
+-- counts characters instead of bytes, like the server
+function Composer.Limit(text: string): string
+	local length = utf8.len(text)
+	if length == nil then
+		return string.sub(text, 1, Composer.MaxLength)
+	elseif length <= Composer.MaxLength then
+		return text
+	end
+	return string.sub(text, 1, (utf8.offset(text, Composer.MaxLength + 1) or #text + 1) - 1)
+end
+
+-- the text box, with a line about it and the number of characters below. The button goes next to those, or into a dialog's
+-- footer. Returns the label of that line
+function Composer.Build(composer: TextComposer, parent: Instance, order: number, footer: Instance?): TextLabel
+	local frame = newFrame({
+		Name = "Composer",
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	addList(frame, nil, 8)
+
+	local holder, box = newInput({
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = 1,
+		Parent = frame,
+	}, composer.Placeholder)
+	addPadding(holder, 10, 12)
+	-- grows with what's written in it
+	box.AutomaticSize = Enum.AutomaticSize.Y
+	box.MultiLine = true
+	box.Position = UDim2.fromOffset(0, 0)
+	box.Size = UDim2.new(1, 0, 0, 54)
+	box.TextWrapped = true
+	box.TextYAlignment = Enum.TextYAlignment.Top
+	make("UISizeConstraint", { MaxSize = Vector2.new(math.huge, 190), Parent = box })
+
+	local below = newFrame({
+		Name = "Below",
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = 2,
+		Parent = frame,
+	})
+	addList(below, Enum.FillDirection.Horizontal, 10, { VerticalAlignment = Enum.VerticalAlignment.Center })
+	local hint = newParagraph({
+		Name = "Hint",
+		TextColor3 = THEME.Muted,
+		TextSize = THEME.TextSize.Caption,
+		Size = UDim2.new(1, if footer then -66 else -204, 0, 0), -- the counter, the button and the gaps
+		LayoutOrder = 1,
+		Parent = below,
+	})
+	local counter = newLabel({
+		Name = "Counter",
+		Text = "0/" .. Composer.MaxLength,
+		TextColor3 = THEME.Muted,
+		TextSize = THEME.TextSize.Caption,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Size = UDim2.fromOffset(56, 16),
+		LayoutOrder = 2,
+		Parent = below,
+	})
+	composer.Button = newButton({
+		Name = composer.Name,
+		AutomaticSize = Enum.AutomaticSize.None,
+		Size = UDim2.fromOffset(128, 36),
+		LayoutOrder = 3,
+		Parent = footer or below,
+	}, "primary", function()
+		Composer.Send(composer)
+	end)
+	composer.Box = box
+
+	box:GetPropertyChangedSignal("Text"):Connect(function()
+		local text = box.Text
+		local limited = Composer.Limit(text)
+		if limited ~= text then
+			box.Text = limited -- which runs this again
+			return
+		end
+		local length = utf8.len(text) or #text
+		counter.Text = string.format("%d/%d", length, Composer.MaxLength)
+		counter.TextColor3 = if length >= Composer.MaxLength then THEME.Warning else THEME.Muted
+		if composer.Box == box then
+			Composer.Save(composer)
+		end
+	end)
+	Composer.Paint(composer)
+	return hint
+end
+
+-- who or what is written about from now on; what was already written for it comes back
+function Composer.Open(composer: TextComposer, key: any)
+	-- signals can be deferred, so the last key presses may not have been saved yet
+	Composer.Save(composer)
+	composer.Key = key
+	if composer.Box then
+		composer.Box.Text = composer.Drafts[key] or ""
+	end
+	Composer.Paint(composer)
+end
+
+-- the dialog with the text box is gone
+function Composer.Detach(composer: TextComposer)
+	Composer.Save(composer)
+	composer.Key = nil
+	composer.Box = nil
+	composer.Button = nil
+end
+
+function Composer.Send(composer: TextComposer)
+	local box, key = composer.Box, composer.Key
+	if box == nil or key == nil or composer.Locked or composer.Sending ~= nil or Composer.SecondsLeft(composer) > 0 then
+		return
+	end
+	local text = trim(box.Text)
+	if text == "" then
+		toast(composer.Empty, "warning")
+		return
+	end
+	composer.Sending = key
+	Composer.Paint(composer)
+	local answer = composer.Request(text, key)
+	composer.Sending = nil
+
+	local reply: { [string]: any } = if type(answer) == "table" then answer else {}
+	local taken = reply.Ok == true
+	local wait = asNumber(reply.Wait) or 0
+	if taken then
+		composer.ReadyAt = os.clock() + App.Config.TextCooldown
+		composer.Drafts[key] = nil
+		-- the box can be another ticket's (or about someone else) by now
+		if composer.Box and composer.Key == key then
+			composer.Box.Text = ""
+		end
+	else
+		if wait > 0 then
+			composer.ReadyAt = os.clock() + math.min(wait, 3600)
+		end
+		local message = asString(reply.Message)
+		toast(if message and message ~= "" then message else composer.Failed, "warning")
+	end
+	Composer.Paint(composer)
+	if taken then
+		composer.Taken(reply, key)
+	elseif composer.Refused and type(answer) == "table" and wait <= 0 then
+		composer.Refused(key)
+	end
 end
 
 ----------------------------------------------------------------
@@ -3278,17 +3654,27 @@ function CommandsPage.RefreshAvailability()
 	end
 end
 
--- inline, filterable list of online players (+ "all") under a player parameter
-function CommandsPage.AttachPlayerPicker(field: Frame, holder: Frame, box: TextBox, order: number)
+type Picker = {
+	Name: string, -- of the list
+	TitleInset: number, -- where the titles start (players have their avatar in front of them)
+	TitleWidth: number, -- the share of a row they get; the rest is for the subtitles
+	Find: (query: string) -> { any }, -- the rows for what's typed: { Name, Title, Subtitle, UserId? }
+	Pick: (entry: any) -> (),
+	Empty: string?, -- said when nothing matches; without it, the list hides then
+}
+
+-- inline list under a parameter's box to pick its value from, with a button to open it. It also opens when the box is
+-- focused, and only shows what matches the text in it
+function CommandsPage.AttachPicker(field: Frame, holder: Frame, box: TextBox, picker: Picker)
 	box.Size = UDim2.new(1, -60, 1, 0)
 
 	local list = newScroll({
-		Name = "Players",
+		Name = picker.Name,
 		BackgroundColor3 = THEME.Background,
 		BackgroundTransparency = 0,
 		Size = UDim2.new(1, 0, 0, 0),
 		Visible = false,
-		LayoutOrder = order,
+		LayoutOrder = 3, -- between the box and its error
 		Parent = field,
 	})
 	addCorner(list)
@@ -3296,35 +3682,24 @@ function CommandsPage.AttachPlayerPicker(field: Frame, holder: Frame, box: TextB
 	addPadding(list, 4)
 	addList(list, nil, 2)
 
-	local function populate()
+	local isOpen = false -- also while it's hidden because nothing matches
+	local timesOpened = 0
+
+	local function close()
+		isOpen = false
+		list.Visible = false
+	end
+
+	local function show(query: string)
 		for _, child in list:GetChildren() do
 			if child:IsA("GuiObject") then
 				child:Destroy()
 			end
 		end
-		local query = string.lower(trim(box.Text))
-		local entries = {}
-		if lowerContains("all", query) then
-			table.insert(entries, { Value = "all", Title = "all", Subtitle = "Everyone in this server" })
-		end
-		local members = Players:GetPlayers()
-		table.sort(members, function(a, b)
-			return string.lower(a.Name) < string.lower(b.Name)
-		end)
-		for _, member in members do
-			if lowerContains(member.Name, query) or lowerContains(member.DisplayName, query) then
-				table.insert(entries, {
-					Value = member.Name,
-					Title = member.DisplayName,
-					Subtitle = "@" .. member.Name,
-					UserId = member.UserId,
-				})
-			end
-		end
-
+		local entries = picker.Find(query)
 		for index, entry in entries do
 			local row: TextButton = make("TextButton", {
-				Name = entry.Value,
+				Name = entry.Name,
 				AutoButtonColor = false,
 				BorderSizePixel = 0,
 				Text = "",
@@ -3348,8 +3723,8 @@ function CommandsPage.AttachPlayerPicker(field: Frame, holder: Frame, box: TextB
 				FontFace = FONT.Medium,
 				TextSize = THEME.TextSize.Small,
 				TextTruncate = Enum.TextTruncate.AtEnd,
-				Position = UDim2.fromOffset(40, 0),
-				Size = UDim2.new(0.5, -40, 1, 0),
+				Position = UDim2.fromOffset(picker.TitleInset, 0),
+				Size = UDim2.new(picker.TitleWidth, -picker.TitleInset, 1, 0),
 				Parent = row,
 			})
 			newLabel({
@@ -3361,19 +3736,19 @@ function CommandsPage.AttachPlayerPicker(field: Frame, holder: Frame, box: TextB
 				TextXAlignment = Enum.TextXAlignment.Right,
 				AnchorPoint = Vector2.new(1, 0),
 				Position = UDim2.new(1, -10, 0, 0),
-				Size = UDim2.new(0.5, -10, 1, 0),
+				Size = UDim2.new(1 - picker.TitleWidth, -10, 1, 0),
 				Parent = row,
 			})
 			row.Activated:Connect(function()
-				list.Visible = false
-				box.Text = entry.Value
+				close()
+				picker.Pick(entry)
 			end)
 		end
 
-		if #entries == 0 then
+		if #entries == 0 and picker.Empty then
 			newLabel({
 				Name = "Empty",
-				Text = "No players match - the typed name will be sent as-is.",
+				Text = picker.Empty,
 				TextColor3 = THEME.Muted,
 				TextSize = THEME.TextSize.Caption,
 				TextTruncate = Enum.TextTruncate.AtEnd,
@@ -3382,11 +3757,17 @@ function CommandsPage.AttachPlayerPicker(field: Frame, holder: Frame, box: TextB
 			})
 		end
 		list.Size = UDim2.new(1, 0, 0, math.min(math.max(#entries, 1), 5) * 36 + 8)
+		list.Visible = #entries > 0 or picker.Empty ~= nil
+	end
+
+	local function refresh()
+		show(string.lower(trim(box.Text)))
 	end
 
 	local function open()
-		populate()
-		list.Visible = true
+		timesOpened += 1
+		isOpen = true
+		refresh()
 	end
 
 	local toggle: TextButton = make("TextButton", {
@@ -3404,26 +3785,268 @@ function CommandsPage.AttachPlayerPicker(field: Frame, holder: Frame, box: TextB
 	styleButton(toggle, "ghost")
 	toggle.Activated:Connect(function()
 		if list.Visible then
-			list.Visible = false
-		else
-			open()
+			close()
+			return
+		end
+		open()
+		if not list.Visible then
+			show("") -- nothing matches what's typed, but this button is a clear request for the list
 		end
 	end)
 
 	box.Focused:Connect(open)
 	box:GetPropertyChangedSignal("Text"):Connect(function()
-		if list.Visible then
-			populate()
+		if isOpen then
+			refresh()
 		end
 	end)
 	box.FocusLost:Connect(function()
 		-- delay so a tap on a list entry still registers before the list hides
+		local opened = timesOpened
 		task.delay(0.3, function()
-			if not box:IsFocused() then
-				list.Visible = false
+			if timesOpened == opened and not box:IsFocused() then
+				close()
 			end
 		end)
 	end)
+end
+
+-- online players (+ "all") for a player parameter
+function CommandsPage.AttachPlayerPicker(field: Frame, holder: Frame, box: TextBox)
+	CommandsPage.AttachPicker(field, holder, box, {
+		Name = "Players",
+		TitleInset = 40,
+		TitleWidth = 0.5,
+		Empty = "No players match - the typed name will be sent as-is.",
+		Find = function(query: string)
+			local entries = {}
+			if lowerContains("all", query) then
+				table.insert(entries, { Name = "all", Title = "all", Subtitle = "Everyone in this server" })
+			end
+			local members = Players:GetPlayers()
+			table.sort(members, function(a, b)
+				return string.lower(a.Name) < string.lower(b.Name)
+			end)
+			for _, member in members do
+				if lowerContains(member.Name, query) or lowerContains(member.DisplayName, query) then
+					table.insert(entries, {
+						Name = member.Name,
+						Title = member.DisplayName,
+						Subtitle = "@" .. member.Name,
+						UserId = member.UserId,
+					})
+				end
+			end
+			return entries
+		end,
+		Pick = function(entry: any)
+			box.Text = entry.Name
+		end,
+	})
+end
+
+function CommandsPage.FindParameter(parameters: { any }, name: string): number?
+	for index, parameter in parameters do
+		if string.upper(parameter.Name) == name then
+			return index
+		end
+	end
+	return nil
+end
+
+-- the game's preset reasons for a command, if it has a REASON to put them in
+function CommandsPage.PresetsFor(command: any): { any }
+	local presets = {}
+	if CommandsPage.FindParameter(command.Parameters, "REASON") then
+		for _, preset in App.Config.PresetReasons do
+			if preset.Commands[string.lower(command.Name)] then
+				table.insert(presets, preset)
+			end
+		end
+	end
+	return presets
+end
+
+-- the parameters in the order the form has them: with presets, the DURATION they fill in is right under the REASON, as
+-- further down it's out of sight in small windows
+function CommandsPage.FormParameters(command: any, hasPresets: boolean): { any }
+	local parameters = table.clone(command.Parameters)
+	local duration = if hasPresets then CommandsPage.FindParameter(parameters, "DURATION") else nil
+	if duration then
+		local parameter = table.remove(parameters, duration)
+		local reason = CommandsPage.FindParameter(parameters, "REASON") or #parameters
+		table.insert(parameters, reason + 1, parameter)
+	end
+	return parameters
+end
+
+-- scrolls a dialog so that all of a field in it can be seen
+function CommandsPage.Reveal(frame: Frame)
+	task.delay(0.05, function() -- once its layout is up to date
+		local body = frame.Parent
+		if body and body:IsA("ScrollingFrame") then
+			local above = body.AbsolutePosition.Y - frame.AbsolutePosition.Y
+			local below = frame.AbsoluteSize.Y - above - body.AbsoluteWindowSize.Y
+			local moved = if above > 0 then -above elseif below > 0 then below else 0
+			body.CanvasPosition += Vector2.new(0, moved / math.max(Shell.Scale.Scale, 0.01))
+		end
+	end)
+end
+
+-- lets someone pick one of the presets for a command's REASON. That also fills in for how long, if there's a DURATION
+function CommandsPage.AttachReasonPicker(fields: { any }, presets: { any })
+	local reason: any, duration: any = nil, nil
+	for _, field in fields do
+		local name = string.upper(field.Parameter.Name)
+		if name == "REASON" then
+			reason = field
+		elseif name == "DURATION" then
+			duration = field
+		end
+	end
+	if reason == nil then
+		return
+	end
+
+	local box: TextBox = reason.Box
+	local picked: string? = nil
+	local filled: string? = nil -- the duration that came with it
+	CommandsPage.AttachPicker(reason.Frame, reason.Holder, box, {
+		Name = "Presets",
+		TitleInset = 12,
+		TitleWidth = if duration then 0.7 else 0.4,
+		Find = function(query: string)
+			local entries = {}
+			for _, preset in presets do
+				-- a picked reason doesn't filter (only typed text does), so it can be swapped for another one right away
+				if box.Text == picked or lowerContains(preset.Name, query) or lowerContains(preset.Reason, query) then
+					local subtitle = ""
+					if duration then
+						subtitle = if preset.Days == nil
+							then "Permanent"
+							elseif preset.Days == 1 then "1 day"
+							else string.format("%d days", preset.Days)
+					elseif preset.Reason ~= preset.Name then
+						subtitle = singleLine(preset.Reason)
+					end
+					table.insert(entries, { Name = preset.Name, Title = preset.Name, Subtitle = subtitle, Preset = preset })
+				end
+			end
+			return entries
+		end,
+		Pick = function(entry: any)
+			local preset = entry.Preset
+			box.Text = preset.Reason
+			picked = box.Text
+			reason.SetError(nil)
+			if duration then
+				duration.Box.Text = if preset.Days then string.format("%d", preset.Days) else ""
+				filled = duration.Box.Text
+				duration.SetError(nil)
+				CommandsPage.Reveal(duration.Frame)
+			end
+		end,
+	})
+
+	-- a duration that came with a reason goes with it: when the reason is emptied, or marked and typed over (hardly anything of
+	-- the text before is left then). Other edits don't change it, or correcting a typo would make a ban permanent
+	local before = box.Text
+	box:GetPropertyChangedSignal("Text"):Connect(function()
+		local old, new = before, box.Text
+		before = new
+		if filled == nil or new == picked then
+			return
+		end
+		local most = math.min(#old, #new)
+		local kept = 0 -- characters at the start, then the ones at the end
+		while kept < most and string.byte(old, kept + 1) == string.byte(new, kept + 1) do
+			kept += 1
+		end
+		local start = kept
+		while kept < most and string.byte(old, #old - kept + start) == string.byte(new, #new - kept + start) do
+			kept += 1
+		end
+		if trim(new) == "" or (kept <= 1 and #old - kept > 1) then
+			if duration.Box.Text == filled then
+				duration.Box.Text = ""
+			end
+			picked = nil
+			filled = nil
+		end
+	end)
+end
+
+-- how a ban's DURATION is meant when it isn't a number
+CommandsPage.PermanentWords = { ["-1"] = true, permanent = true, perm = true, forever = true }
+CommandsPage.DaysIn = {
+	s = 1 / 86400, sec = 1 / 86400, second = 1 / 86400,
+	m = 1 / 1440, min = 1 / 1440, minute = 1 / 1440,
+	h = 1 / 24, hr = 1 / 24, hour = 1 / 24,
+	d = 1, day = 1,
+	w = 7, wk = 7, week = 7,
+	mo = 30, month = 30,
+	y = 365, yr = 365, year = 365,
+}
+
+-- how long a ban with this DURATION is. That's worked out by the server (banDays in ServerUtilities, then BanPlayer in
+-- PlayerUtilities), so this has to do the same. nil when it can't be what someone meant: the server takes everything that
+-- doesn't start with a number for a permanent ban
+function CommandsPage.DescribeBan(typed: string): string?
+	local text = string.lower(trim(typed))
+	if text == "" or CommandsPage.PermanentWords[text] then
+		return "Permanent"
+	end
+	local number, unit = string.match(text, "^(%d+%.?%d*)%s*(%a*)")
+	if number == nil then
+		return nil
+	end
+	-- (units it doesn't know count as days)
+	local days = (tonumber(number) or 0) * (CommandsPage.DaysIn[unit] or CommandsPage.DaysIn[string.gsub(unit, "s$", "")] or 1)
+	if days <= 0 then
+		return "Permanent"
+	end
+	days = math.max(math.round(days * 1000000) / 1000000, 0.00001)
+	-- (and more than 100 years are seconds, which is what ban commands from before 3.0 pass)
+	local seconds = math.max(math.round(if days > 36500 then days else days * 86400), 1)
+	local amount, name = seconds / 86400, "day"
+	if seconds < 60 then
+		amount, name = seconds, "second"
+	elseif seconds < 3600 then
+		amount, name = math.round(seconds / 60), "minute"
+	elseif seconds < 86400 then
+		amount, name = seconds / 3600, "hour"
+	end
+	amount = math.round(amount * 100) / 100
+	return string.format("%s %s%s", tostring(amount), name, if amount == 1 then "" else "s")
+end
+
+-- says how long the ban will be under its DURATION, and keeps one that wasn't understood from being sent
+function CommandsPage.AttachBanLength(field: any)
+	local problem = "Type a number of days, or leave it empty for a permanent ban."
+	local length = newLabel({
+		Name = "Length",
+		TextSize = THEME.TextSize.Caption,
+		Size = UDim2.new(1, 0, 0, 16),
+		LayoutOrder = 5,
+		Parent = field.Frame,
+	})
+	local function update()
+		local typed = string.lower(trim(field.Box.Text))
+		local meaning = CommandsPage.DescribeBan(typed)
+		length.Text = meaning or ""
+		length.TextColor3 = if meaning == "Permanent" then THEME.Warning else THEME.Muted
+		length.Visible = meaning ~= nil
+		local isUnfinished = false -- "perm…"
+		for word in CommandsPage.PermanentWords do
+			isUnfinished = isUnfinished or string.sub(word, 1, #typed) == typed
+		end
+		field.SetError(if meaning == nil and not isUnfinished then problem else nil)
+	end
+	field.Check = function(value: string): string?
+		return if CommandsPage.DescribeBan(value) then nil else problem
+	end
+	field.Box:GetPropertyChangedSignal("Text"):Connect(update)
+	update()
 end
 
 function CommandsPage.CreateField(parent: Instance, parameter: any, order: number, initial: string?)
@@ -3482,7 +4105,7 @@ function CommandsPage.CreateField(parent: Instance, parameter: any, order: numbe
 		Parent = field,
 	})
 	if parameter.IsUser then
-		CommandsPage.AttachPlayerPicker(field, holder, box, 3)
+		CommandsPage.AttachPlayerPicker(field, holder, box)
 	end
 	box.Focused:Connect(function()
 		errorLabel.Visible = false
@@ -3493,7 +4116,7 @@ function CommandsPage.CreateField(parent: Instance, parameter: any, order: numbe
 		errorLabel.Visible = message ~= nil
 	end
 
-	return { Parameter = parameter, Box = box, SetError = setError }
+	return { Parameter = parameter, Frame = field, Holder = holder, Box = box, SetError = setError, Check = nil }
 end
 
 function CommandsPage.OpenForm(command: any, prefill: { [string]: string }?)
@@ -3512,9 +4135,17 @@ function CommandsPage.OpenForm(command: any, prefill: { [string]: string }?)
 			Parent = body,
 		})
 	end
-	for index, parameter in command.Parameters do
+	local presets = CommandsPage.PresetsFor(command)
+	for index, parameter in CommandsPage.FormParameters(command, #presets > 0) do
 		local initial = if prefill then prefill[parameter.Name] else nil
-		table.insert(fields, CommandsPage.CreateField(body, parameter, index, initial))
+		local field = CommandsPage.CreateField(body, parameter, index, initial)
+		table.insert(fields, field)
+		if string.lower(command.Name) == "ban" and string.upper(parameter.Name) == "DURATION" then
+			CommandsPage.AttachBanLength(field)
+		end
+	end
+	if #presets > 0 then
+		CommandsPage.AttachReasonPicker(fields, presets)
 	end
 
 	newButton({ Name = "Cancel", Text = "Cancel", LayoutOrder = 1, Parent = footer }, "secondary", closeModal)
@@ -3526,19 +4157,25 @@ function CommandsPage.OpenForm(command: any, prefill: { [string]: string }?)
 		Parent = footer,
 	}, "primary", function()
 		local values: { [string]: string } = {}
-		local missing = 0
+		local wrong: any, message = nil, "" -- the first field that has to be changed
 		for _, field in fields do
 			local value = trim(field.Box.Text)
 			values[field.Parameter.Name] = value
+			local problem: string? = nil
 			if field.Parameter.Required and value == "" then
-				missing += 1
-				field.SetError("This field is required.")
-			else
-				field.SetError(nil)
+				problem = "This field is required."
+			elseif field.Check then
+				problem = field.Check(value)
+			end
+			field.SetError(problem)
+			if problem and wrong == nil then
+				wrong = field
+				message = if value == "" then "Fill in the required fields first." else problem
 			end
 		end
-		if missing > 0 then
-			toast("Fill in the required fields first.", "warning")
+		if wrong then
+			toast(message, "warning")
+			CommandsPage.Reveal(wrong.Frame)
 			return
 		end
 		if App.ExecuteCommand(command, values) then
@@ -3937,10 +4574,18 @@ function PlayersPage.RemoveRow(member: Player)
 end
 
 ----------------------------------------------------------------
--- page: user lookup (profile, moderation shortcuts, infractions)
+-- page: user lookup (profile, moderation shortcuts, staff notes, infractions)
 ----------------------------------------------------------------
+type Note = { Id: string?, Text: string, StaffId: number?, Time: number? }
+
 LookupPage.Token = 0
 LookupPage.InfractionToken = 0
+LookupPage.NoteToken = 0
+LookupPage.NoteRows = {} :: { [string]: Frame } -- by the note's ID
+LookupPage.NoteTop = 1 -- the LayoutOrder of the first one
+LookupPage.NotesLoaded = false
+LookupPage.NotesDeleting = {} :: { [string]: boolean } -- the ones whose delete button is armed or at work
+LookupPage.NotesStale = false -- they changed in the meantime
 LookupPage.Info = nil :: { UserID: number, Username: string, ServerID: string?, IsInDifferentServer: boolean }?
 LookupPage.Details = {} :: { [string]: TextLabel | TextBox }
 LookupPage.ModerateButtons = {} :: { [string]: TextButton }
@@ -4110,8 +4755,59 @@ do
 		end)
 	end
 
+	-- staff notes ---------------------------------------------------------------------------------
+	local notes = newCard({ Name = "StaffNotes", Visible = false, LayoutOrder = 4, Parent = page })
+	addList(notes, nil, 12)
+	LookupPage.NotesCard = notes
+	local notesHeader, notesActions = newHeader(notes, "Staff notes", "Only staff can see these.", 1)
+	newImage({
+		Name = "Icon",
+		Image = ICONS.Notes,
+		ImageColor3 = THEME.Muted,
+		Size = UDim2.fromOffset(20, 20),
+		LayoutOrder = 0,
+		Parent = notesHeader,
+	})
+	LookupPage.NoteCount = newBadge("0", THEME.Muted, { Name = "Count", LayoutOrder = 1, Parent = notesActions })
+	newButton({
+		Name = "Refresh",
+		Text = "Refresh",
+		Size = UDim2.fromOffset(0, 30),
+		LayoutOrder = 2,
+		Parent = notesActions,
+	}, "ghost", function()
+		local info = LookupPage.Info
+		if info then
+			LookupPage.LoadNotes(info.UserID)
+		end
+	end)
+	LookupPage.NoteComposer = Composer.New({
+		Name = "Add",
+		Idle = "Add note",
+		Placeholder = "Write a note about this player…",
+		Empty = "Write a note first.",
+		Failed = "Couldn't add the note. Try again in a moment.",
+		Request = function(text: string, userId: number)
+			return invoke("ADDPLAYERNOTE", userId, text)
+		end,
+		Taken = function(answer: any, userId: number)
+			toast("Note added.", "success")
+			LookupPage.NoteAdded(userId, answer.Note)
+		end,
+	})
+	LookupPage.NoteHint = Composer.Build(LookupPage.NoteComposer, notes, 2)
+	LookupPage.NoteList = newFrame({
+		Name = "List",
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = 3,
+		Parent = notes,
+	})
+	addList(LookupPage.NoteList, nil, 8)
+	LookupPage.NoteState = newStateView(notes, 4)
+
 	-- infractions ---------------------------------------------------------------------------------
-	local infractions = newCard({ Name = "Infractions", Visible = false, LayoutOrder = 4, Parent = page })
+	local infractions = newCard({ Name = "Infractions", Visible = false, LayoutOrder = 5, Parent = page })
 	addList(infractions, nil, 12)
 	LookupPage.InfractionsCard = infractions
 	local header, headerActions = newHeader(infractions, "Infractions", nil, 1)
@@ -4174,6 +4870,7 @@ function LookupPage.Search(rawQuery: string)
 	LookupPage.ClearInfractions()
 	LookupPage.Profile.Visible = false
 	LookupPage.InfractionsCard.Visible = false
+	LookupPage.ShowNotes()
 	LookupPage.State.Set("loading", string.format('Looking up "%s"…', query))
 	setButtonEnabled(LookupPage.SearchButton, false)
 
@@ -4192,6 +4889,7 @@ function LookupPage.Search(rawQuery: string)
 	end
 	LookupPage.State.Set(nil)
 	LookupPage.Render(info, userId)
+	LookupPage.ShowNotes()
 	LookupPage.LoadInfractions(userId)
 end
 
@@ -4270,6 +4968,230 @@ function LookupPage.JoinServer()
 	end
 end
 
+-- staff notes ---------------------------------------------------------------------------------------
+function LookupPage.ReadNote(raw: any): Note?
+	local text = if type(raw) == "table" then asString(raw.Text) else nil
+	if text == nil or text == "" then
+		return nil
+	end
+	return { Id = asString(raw.Id), Text = text, StaffId = asNumber(raw.StaffId), Time = App.ReadTime(raw.Time) }
+end
+
+function LookupPage.ClearNotes()
+	for _, row in LookupPage.NoteRows do
+		row:Destroy()
+	end
+	table.clear(LookupPage.NoteRows)
+	table.clear(LookupPage.NotesDeleting)
+	LookupPage.NotesLoaded = false
+end
+
+-- the notes about the player on screen; without one, or without the permission, the card isn't there
+function LookupPage.ShowNotes()
+	local info = LookupPage.Info
+	LookupPage.NoteToken += 1 -- drops what's still being loaded
+	LookupPage.ClearNotes()
+	LookupPage.NotesCard.Visible = info ~= nil and App.Config.Permissions.Notes
+	if info and App.Config.Permissions.Notes then
+		LookupPage.NoteHint.Text = "You can add " .. Composer.Pace() .. "."
+		Composer.Open(LookupPage.NoteComposer, info.UserID)
+		task.spawn(LookupPage.LoadNotes, info.UserID)
+	end
+end
+
+-- quiet: the notes on screen stay until the new ones are there
+function LookupPage.LoadNotes(userId: number, quiet: boolean?)
+	LookupPage.NoteToken += 1
+	local token = LookupPage.NoteToken
+	LookupPage.NotesStale = false
+	if not quiet then
+		LookupPage.ClearNotes()
+		LookupPage.NoteState.Set("loading", "Loading notes…")
+		setBadge(LookupPage.NoteCount, "…", THEME.Muted)
+	end
+
+	local result = invoke("GETPLAYERNOTES", userId)
+	if token ~= LookupPage.NoteToken then
+		return
+	end
+	if next(LookupPage.NotesDeleting) ~= nil then
+		-- new rows would take the button away that's about to be pressed
+		LookupPage.NotesStale = true
+		return
+	end
+	local list = if type(result) == "table" then result.Notes else nil
+	if type(list) ~= "table" then
+		local message = "Couldn't load the latest notes."
+		if not LookupPage.NotesLoaded then
+			message = "Couldn't load the notes."
+			setBadge(LookupPage.NoteCount, "?", THEME.Muted)
+		end
+		LookupPage.NoteState.Set("error", message, function()
+			LookupPage.LoadNotes(userId)
+		end)
+		return
+	end
+
+	LookupPage.ClearNotes()
+	local order = 0
+	for _, raw in list do
+		local note = LookupPage.ReadNote(raw)
+		if note then
+			order += 1
+			LookupPage.CreateNote(userId, note, order)
+		end
+	end
+	LookupPage.NoteTop = 1
+	LookupPage.NotesLoaded = true
+	LookupPage.CountNotes()
+end
+
+LookupPage.ReloadNotes = App.Fold(0.75, function()
+	local info = LookupPage.Info
+	if info == nil or not App.Config.Permissions.Notes then
+		return
+	end
+	if next(LookupPage.NotesDeleting) ~= nil then
+		LookupPage.NotesStale = true
+	else
+		LookupPage.LoadNotes(info.UserID, true)
+	end
+end)
+
+-- someone wrote or deleted a note about this player
+function LookupPage.NotesChanged(userId: number?)
+	local info = LookupPage.Info
+	if info and info.UserID == userId and App.Config.Permissions.Notes then
+		LookupPage.ReloadNotes()
+	end
+end
+
+function LookupPage.CountNotes()
+	local count = 0
+	for _ in LookupPage.NoteRows do
+		count += 1
+	end
+	setBadge(LookupPage.NoteCount, tostring(count), if count > 0 then THEME.Accent else THEME.Muted)
+	if count == 0 then
+		LookupPage.NoteState.Set("empty", "No notes about this player yet.")
+	else
+		LookupPage.NoteState.Set(nil)
+	end
+end
+
+-- the new note is on screen right away. All of them are fetched again too, as they may have been loading meanwhile
+function LookupPage.NoteAdded(userId: number, raw: any)
+	local info = LookupPage.Info
+	local note = LookupPage.ReadNote(raw)
+	if note and note.Id and info and info.UserID == userId and LookupPage.NotesLoaded then
+		LookupPage.NoteTop -= 1
+		LookupPage.CreateNote(userId, note, LookupPage.NoteTop)
+		LookupPage.CountNotes()
+	end
+	LookupPage.NotesChanged(userId)
+end
+
+function LookupPage.SetNoteBusy(noteId: string, busy: boolean)
+	LookupPage.NotesDeleting[noteId] = if busy then true else nil
+	if LookupPage.NotesStale and next(LookupPage.NotesDeleting) == nil then
+		LookupPage.NotesStale = false
+		LookupPage.ReloadNotes()
+	end
+end
+
+function LookupPage.DeleteNote(userId: number, noteId: string, setBusy: (busyText: string?) -> ())
+	setBusy("Deleting…")
+	local result = invoke("DELETEPLAYERNOTE", userId, noteId)
+	local reply: { [string]: any } = if type(result) == "table" then result else {}
+	if reply.Ok == true then
+		toast("Note deleted.", "success")
+		local row = LookupPage.NoteRows[noteId]
+		if row then
+			LookupPage.NoteRows[noteId] = nil
+			row:Destroy()
+			LookupPage.CountNotes()
+		end
+	else
+		local message = asString(reply.Message)
+		toast(if message and message ~= "" then message else "Couldn't delete the note. Try again in a moment.", "warning")
+		setBusy(nil)
+	end
+	LookupPage.SetNoteBusy(noteId, false)
+	LookupPage.NotesChanged(userId)
+end
+
+function LookupPage.CreateNote(userId: number, note: Note, order: number)
+	local noteId = note.Id
+	local key = noteId or "Note " .. order
+	if LookupPage.NoteRows[key] then
+		return
+	end
+	local item = newFrame({
+		Name = key,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = THEME.Surface,
+		BackgroundTransparency = THEME.SurfaceTransparency,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = order,
+		Parent = LookupPage.NoteList,
+	})
+	LookupPage.NoteRows[key] = item
+	addCorner(item, THEME.CardRadius)
+	addStroke(item)
+	addPadding(item, 12, 14)
+	addList(item, nil, 6)
+	newParagraph({ Name = "Text", Text = note.Text, LayoutOrder = 1, Parent = item })
+
+	local canDelete = note.StaffId == localPlayer.UserId or App.Config.Permissions.DeleteNotes
+	local below = newFrame({
+		Name = "Below",
+		Size = UDim2.new(1, 0, 0, if noteId and canDelete then 28 else 18),
+		LayoutOrder = 2,
+		Parent = item,
+	})
+	addList(below, Enum.FillDirection.Horizontal, 8, { VerticalAlignment = Enum.VerticalAlignment.Center })
+	local meta = newLabel({
+		Name = "Meta",
+		TextColor3 = THEME.Muted,
+		TextSize = THEME.TextSize.Caption,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Size = UDim2.fromOffset(0, 18),
+		LayoutOrder = 1,
+		Parent = below,
+	})
+	addFlex(meta)
+	local writtenAt = if note.Time then formatDateTime(note.Time) else "Unknown time"
+	local function renderMeta(staff: string)
+		meta.Text = string.format("By %s   ·   %s", staff, writtenAt)
+	end
+	if note.StaffId then
+		renderMeta("…")
+		withUserName(note.StaffId, function(name: string)
+			if meta.Parent then
+				renderMeta(name)
+			end
+		end)
+	else
+		renderMeta("someone")
+	end
+
+	if noteId and canDelete then
+		newConfirmButton({
+			Name = "Delete",
+			Text = "Delete",
+			TextSize = THEME.TextSize.Small,
+			Size = UDim2.fromOffset(0, 28),
+			LayoutOrder = 2,
+			Parent = below,
+		}, "Confirm delete", function(setBusy)
+			LookupPage.DeleteNote(userId, noteId, setBusy)
+		end, function(armed: boolean)
+			LookupPage.SetNoteBusy(noteId, armed)
+		end)
+	end
+end
+
+-- infractions ---------------------------------------------------------------------------------------
 function LookupPage.ClearInfractions()
 	for _, child in LookupPage.InfractionList:GetChildren() do
 		if child:IsA("GuiObject") then
@@ -4360,31 +5282,15 @@ function LookupPage.CreateInfraction(userId: number, entry: { Id: string, Record
 	addFlex(spacer)
 
 	if record.CanDelete == true and App.Config.Permissions.ManageInfractions then
-		local armed = false
-		local deleteButton: TextButton
-		deleteButton = newButton({
+		newConfirmButton({
 			Name = "Delete",
 			Text = "Delete",
 			TextSize = THEME.TextSize.Small,
 			Size = UDim2.fromOffset(0, 28),
 			LayoutOrder = 4,
 			Parent = top,
-		}, "danger", function()
-			-- two-step confirm so a stray tap can't delete anything
-			if not armed then
-				armed = true
-				deleteButton.Text = "Confirm delete"
-				task.delay(3, function()
-					if armed and deleteButton.Parent then
-						armed = false
-						deleteButton.Text = "Delete"
-					end
-				end)
-				return
-			end
-			armed = false
-			setButtonEnabled(deleteButton, false)
-			deleteButton.Text = "Deleting…"
+		}, "Confirm delete", function(setBusy)
+			setBusy("Deleting…")
 			if fire("REMOVEINFRACTION", userId, entry.Id) then
 				toast("Delete request sent.", "success")
 				task.delay(INFRACTION_RELOAD_DELAY, function()
@@ -4394,8 +5300,7 @@ function LookupPage.CreateInfraction(userId: number, entry: { Id: string, Record
 					end
 				end)
 			else
-				setButtonEnabled(deleteButton, true)
-				deleteButton.Text = "Delete"
+				setBusy(nil)
 			end
 		end)
 	end
@@ -5002,6 +5907,821 @@ function HelpPage.Load()
 		end
 	end
 	HelpPage.UpdateCount()
+end
+
+----------------------------------------------------------------
+-- page: help tickets (the open ones, each in a dialog with its answers)
+----------------------------------------------------------------
+type TicketSummary = {
+	Id: string,
+	UserId: number,
+	Username: string,
+	TargetId: number?,
+	TargetName: string,
+	Reason: string,
+	CreatedAt: number?,
+	Answers: number,
+}
+type TicketAnswer = { StaffId: number?, StaffName: string, Text: string, At: number? }
+type Ticket = {
+	Summary: TicketSummary,
+	Reason: string?,
+	Evidence: string?,
+	Notes: string?,
+	Answers: { TicketAnswer },
+	Closed: boolean,
+	ClosedAt: number?,
+	ClosedBy: string?,
+}
+type TicketRow = { Frame: TextButton, Waiting: TextLabel, Answers: TextLabel, Summary: TicketSummary, Sequence: number }
+
+TicketsPage.Rows = {} :: { [string]: TicketRow } -- the open ones, by ID
+TicketsPage.Closed = {} :: { [string]: boolean } -- these stay closed, whatever older messages about them still arrive
+TicketsPage.Fresh = {} :: { [string]: boolean } -- the server told about these while the list was loading
+TicketsPage.Sequence = 0
+TicketsPage.Token = 0
+TicketsPage.Loading = false
+TicketsPage.Failed = false
+TicketsPage.Shown = nil :: any -- the ticket in the dialog, with the parts of the dialog that change
+
+TicketsPage.Composer = Composer.New({
+	Name = "Send",
+	Idle = "Send answer",
+	Placeholder = "Write an answer…",
+	Empty = "Write an answer first.",
+	Failed = "Couldn't send the answer. Try again in a moment.",
+	Request = function(text: string, ticketId: string)
+		local shown = TicketsPage.Shown
+		return if shown then invoke("ANSWERHELPTICKET", ticketId, shown.Summary.UserId, text) else nil
+	end,
+	Taken = function(answer: any, ticketId: string)
+		toast("Answer sent.", "success")
+		local ticket = TicketsPage.ReadTicket(answer.Ticket)
+		if ticket and ticket.Summary.Id == ticketId then
+			TicketsPage.Apply(ticket)
+		else
+			TicketsPage.FetchAgain(ticketId)
+		end
+	end,
+	Refused = function(ticketId: string)
+		TicketsPage.FetchAgain(ticketId) -- it may have been closed, or have as many answers as it can get
+	end,
+})
+
+do
+	local page = newScroll({ Name = "HelpTickets" })
+	addPadding(page, THEME.PagePadding)
+	addList(page, nil, 12)
+	TicketsPage.Frame = page
+
+	local _, actions = newHeader(page, "Help tickets", "Reports players sent to the staff team. Click one to read and answer it.", 1)
+	TicketsPage.CountBadge = newBadge("0 open", THEME.Muted, { Name = "Count", LayoutOrder = 1, Parent = actions })
+	newButton({
+		Name = "Refresh",
+		Text = "Refresh",
+		Size = UDim2.fromOffset(0, 30),
+		LayoutOrder = 2,
+		Parent = actions,
+	}, "ghost", function()
+		TicketsPage.Load()
+	end)
+
+	TicketsPage.List = newFrame({
+		Name = "List",
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = 2,
+		Parent = page,
+	})
+	addList(TicketsPage.List, nil, 8)
+	TicketsPage.State = newStateView(page, 3)
+end
+
+function TicketsPage.ReadSummary(raw: any): TicketSummary?
+	if type(raw) ~= "table" then
+		return nil
+	end
+	local id, userId, targetId = asString(raw.Id), asNumber(raw.UserId), asNumber(raw.TargetId)
+	if id == nil or id == "" or userId == nil then
+		return nil
+	end
+	local username, targetName = asString(raw.Username) or "", asString(raw.TargetName) or ""
+	if targetName == "" then
+		targetName = if targetId then "User " .. tostring(targetId) else "a player"
+	end
+	return {
+		Id = id,
+		UserId = userId,
+		Username = if username ~= "" then username else "User " .. tostring(userId),
+		TargetId = targetId,
+		TargetName = targetName,
+		Reason = asString(raw.Reason) or "",
+		CreatedAt = App.ReadTime(raw.CreatedAt),
+		Answers = math.max(0, math.floor(asNumber(raw.Answers) or 0)),
+	}
+end
+
+-- what a player wrote; nil when they left it empty (which the server keeps as "N/A"). A pile of empty lines becomes one
+function TicketsPage.ReadText(value: any): string?
+	local text = trim(asString(value) or "")
+	if text == "" or text == "N/A" then
+		return nil
+	end
+	return (string.gsub(text, "\n%s*\n%s*\n", "\n\n"))
+end
+
+function TicketsPage.ReadTicket(raw: any): Ticket?
+	local summary = TicketsPage.ReadSummary(raw)
+	if summary == nil then
+		return nil
+	end
+	local answers: { TicketAnswer } = {}
+	if type(raw.Answers) == "table" then
+		for _, entry in raw.Answers do
+			local text = if type(entry) == "table" then asString(entry.Text) else nil
+			if text and text ~= "" then
+				local staffName = asString(entry.StaffName) or ""
+				table.insert(answers, {
+					StaffId = asNumber(entry.StaffId),
+					StaffName = if staffName ~= "" then staffName else "Staff",
+					Text = text,
+					At = App.ReadTime(entry.At),
+				})
+			end
+		end
+	end
+	summary.Answers = #answers
+	return {
+		Summary = summary,
+		Reason = TicketsPage.ReadText(raw.Reason),
+		Evidence = TicketsPage.ReadText(raw.Evidence),
+		Notes = TicketsPage.ReadText(raw.Notes),
+		Answers = answers,
+		Closed = string.lower(asString(raw.Status) or "") == "closed",
+		ClosedAt = App.ReadTime(raw.ClosedAt),
+		ClosedBy = if type(raw.ClosedBy) == "table" then asString(raw.ClosedBy.Username) else nil,
+	}
+end
+
+-- the list ------------------------------------------------------------------------------------------
+function TicketsPage.WaitingText(summary: TicketSummary): string
+	if summary.CreatedAt == nil then
+		return "waiting for staff"
+	end
+	return "waiting " .. formatElapsed(os.time() - summary.CreatedAt)
+end
+
+-- called once per second by the ticker so "waiting N min" stays current
+function TicketsPage.Tick()
+	for _, row in TicketsPage.Rows do
+		row.Waiting.Text = TicketsPage.WaitingText(row.Summary)
+	end
+end
+
+-- the number of open tickets, and whether they're loading, couldn't be loaded or there are none
+function TicketsPage.Paint()
+	local count = 0
+	for _ in TicketsPage.Rows do
+		count += 1
+	end
+	Nav.SetCount("tickets", count)
+	if TicketsPage.Loading then
+		setBadge(TicketsPage.CountBadge, "…", THEME.Muted)
+	else
+		setBadge(TicketsPage.CountBadge, string.format("%d open", count), if count > 0 then THEME.Warning else THEME.Muted)
+	end
+	if TicketsPage.Failed then
+		TicketsPage.State.Set(
+			"error",
+			if count == 0 then "Couldn't load the help tickets." else "Couldn't load the latest help tickets.",
+			TicketsPage.Load
+		)
+	elseif count > 0 then
+		TicketsPage.State.Set(nil)
+	elseif TicketsPage.Loading then
+		TicketsPage.State.Set("loading", "Loading help tickets…")
+	else
+		TicketsPage.State.Set("empty", "No open help tickets.")
+	end
+end
+
+-- oldest ticket first
+function TicketsPage.Sort()
+	local rows = {}
+	for _, row in TicketsPage.Rows do
+		table.insert(rows, row)
+	end
+	table.sort(rows, function(a, b)
+		local timeA, timeB = a.Summary.CreatedAt or 0, b.Summary.CreatedAt or 0
+		if timeA ~= timeB then
+			return timeA < timeB
+		end
+		return a.Sequence < b.Sequence
+	end)
+	for index, row in rows do
+		row.Frame.LayoutOrder = index
+	end
+end
+
+-- adds a ticket to the list, or updates how many answers it has (callers sort and paint once they're done)
+function TicketsPage.Put(summary: TicketSummary)
+	if TicketsPage.Closed[summary.Id] or not App.Config.Permissions.HelpTickets then
+		return
+	end
+	local row = TicketsPage.Rows[summary.Id]
+	if row then
+		-- answers never go away, so the higher number is the current one
+		row.Summary.Answers = math.max(row.Summary.Answers, summary.Answers)
+	else
+		row = TicketsPage.CreateRow(summary)
+		TicketsPage.Rows[summary.Id] = row
+	end
+	local answers = row.Summary.Answers
+	setBadge(
+		row.Answers,
+		if answers == 0 then "No answers yet" elseif answers == 1 then "1 answer" else string.format("%d answers", answers),
+		if answers == 0 then THEME.Warning else THEME.Accent
+	)
+end
+
+function TicketsPage.CreateRow(summary: TicketSummary): TicketRow
+	TicketsPage.Sequence += 1
+	local frame: TextButton = make("TextButton", {
+		Name = summary.Id,
+		AutoButtonColor = false,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 0),
+		Text = "",
+		Parent = TicketsPage.List,
+	})
+	addCorner(frame, THEME.CardRadius)
+	addPadding(frame, 12)
+	styleButton(frame, "secondary")
+	local face = newAvatar(40, { Parent = frame })
+	setHeadshot(face, summary.UserId)
+	newLabel({
+		Name = "Chevron",
+		Text = "›",
+		TextColor3 = THEME.Muted,
+		TextSize = THEME.TextSize.Heading,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 0, 0, 8),
+		Size = UDim2.fromOffset(18, 24),
+		Parent = frame,
+	})
+
+	local column = newFrame({
+		Name = "Text",
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Position = UDim2.fromOffset(52, 0),
+		Size = UDim2.new(1, -78, 0, 0),
+		Parent = frame,
+	})
+	addList(column, nil, 4)
+	newParagraph({
+		Name = "Title",
+		Text = string.format("%s reported %s", summary.Username, summary.TargetName),
+		FontFace = FONT.SemiBold,
+		LayoutOrder = 1,
+		Parent = column,
+	})
+	local reason = newParagraph({
+		Name = "Reason",
+		Text = singleLine(summary.Reason),
+		TextColor3 = THEME.Muted,
+		TextSize = THEME.TextSize.Small,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		LayoutOrder = 2,
+		Parent = column,
+	})
+	make("UISizeConstraint", { MaxSize = Vector2.new(math.huge, 34), Parent = reason }) -- two lines
+	local details = newFrame({ Name = "Details", Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 3, Parent = column })
+	addList(details, Enum.FillDirection.Horizontal, 8, { VerticalAlignment = Enum.VerticalAlignment.Center })
+	local waiting = newLabel({
+		Name = "Waiting",
+		Text = TicketsPage.WaitingText(summary),
+		TextColor3 = THEME.Muted,
+		TextSize = THEME.TextSize.Caption,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 18),
+		LayoutOrder = 1,
+		Parent = details,
+	})
+	local answers = newBadge("", THEME.Muted, { Name = "Answers", LayoutOrder = 2, Parent = details })
+
+	frame.Activated:Connect(function()
+		TicketsPage.Open(summary)
+	end)
+	return { Frame = frame, Waiting = waiting, Answers = answers, Summary = summary, Sequence = TicketsPage.Sequence }
+end
+
+function TicketsPage.Remove(id: string)
+	local row = TicketsPage.Rows[id]
+	if row then
+		TicketsPage.Rows[id] = nil
+		row.Frame:Destroy()
+	end
+end
+
+function TicketsPage.Load()
+	if not App.Config.Permissions.HelpTickets or TicketsPage.Loading then
+		return
+	end
+	TicketsPage.Token += 1
+	local token = TicketsPage.Token
+	TicketsPage.Loading = true
+	TicketsPage.Failed = false
+	table.clear(TicketsPage.Fresh)
+	TicketsPage.Paint()
+	local result = invoke("GETHELPTICKETS")
+	if token ~= TicketsPage.Token then
+		return -- the permission went away
+	end
+	TicketsPage.Loading = false
+	local list = if type(result) == "table" then result.Tickets else nil
+	if type(list) == "table" then
+		local open = {}
+		for _, raw in list do
+			local summary = TicketsPage.ReadSummary(raw)
+			if summary then
+				open[summary.Id] = true
+				TicketsPage.Put(summary)
+			end
+		end
+		for id in TicketsPage.Rows do
+			if not open[id] and not TicketsPage.Fresh[id] then
+				TicketsPage.Remove(id)
+			end
+		end
+		TicketsPage.Sort()
+	else
+		TicketsPage.Failed = true
+	end
+	TicketsPage.Paint()
+end
+
+-- without the permission, nothing about tickets stays on screen
+function TicketsPage.Clear()
+	TicketsPage.Token += 1
+	TicketsPage.Loading = false
+	TicketsPage.Failed = false
+	for id in TicketsPage.Rows do
+		TicketsPage.Remove(id)
+	end
+	TicketsPage.Paint()
+	if TicketsPage.Shown then
+		closeModal()
+		toast("You can't see help tickets any more.", "warning")
+	end
+end
+
+function TicketsPage.MarkClosed(id: string)
+	TicketsPage.Closed[id] = true
+	TicketsPage.Remove(id)
+	TicketsPage.Paint()
+	if TicketsPage.Shown == nil or TicketsPage.Shown.Id ~= id then
+		TicketsPage.Composer.Drafts[id] = nil
+	end
+end
+
+-- "helpticket" from the server: a player sent one, or a staff member answered or closed one (maybe in another server)
+function TicketsPage.Live(op: any, raw: any)
+	local summary = TicketsPage.ReadSummary(raw)
+	if summary == nil or not App.Config.Permissions.HelpTickets then
+		return
+	end
+	local kind = string.lower(tostring(op))
+	local shown = TicketsPage.Shown
+	if shown and shown.Id ~= summary.Id then
+		shown = nil
+	end
+	if kind == "closed" then
+		TicketsPage.MarkClosed(summary.Id)
+		if shown and shown.Ticket and not shown.Ticket.Closed then
+			shown.Ticket.Closed = true
+			TicketsPage.Render(shown)
+			if not shown.Closing then
+				toast("This ticket was just closed.", "info")
+				TicketsPage.Refetch() -- for who did it
+			end
+		end
+	elseif kind == "new" or kind == "answered" then
+		TicketsPage.Fresh[summary.Id] = true
+		TicketsPage.Put(summary)
+		TicketsPage.Sort()
+		TicketsPage.Paint()
+		if shown then
+			shown.Expected = math.max(shown.Expected, summary.Answers)
+			TicketsPage.Refetch()
+		end
+	end
+end
+
+-- the dialog ----------------------------------------------------------------------------------------
+-- one of the two players a ticket is about; opens them in User Lookup
+function TicketsPage.CreatePerson(parent: Instance, order: number, caption: string, name: string, userId: number?)
+	local tile: TextButton = make("TextButton", {
+		Name = caption,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		Size = UDim2.new(0.5, -5, 1, 0),
+		Text = "",
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	addCorner(tile)
+	styleButton(tile, "secondary")
+	local face = newAvatar(36, {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 10, 0.5, 0),
+		Parent = tile,
+	})
+	setHeadshot(face, userId)
+	newLabel({
+		Name = "Caption",
+		Text = string.upper(caption),
+		FontFace = FONT.SemiBold,
+		TextColor3 = THEME.Muted,
+		TextSize = 11,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Position = UDim2.fromOffset(56, 10),
+		Size = UDim2.new(1, -122, 0, 14),
+		Parent = tile,
+	})
+	newLabel({
+		Name = "LookUp",
+		Text = "Look up",
+		FontFace = FONT.SemiBold,
+		TextColor3 = THEME.Accent,
+		TextSize = THEME.TextSize.Caption,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -12, 0, 10),
+		Size = UDim2.fromOffset(50, 14),
+		Parent = tile,
+	})
+	newLabel({
+		Name = "Username",
+		Text = name,
+		FontFace = FONT.SemiBold,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Position = UDim2.fromOffset(56, 27),
+		Size = UDim2.new(1, -68, 0, 18),
+		Parent = tile,
+	})
+	tile.Activated:Connect(function()
+		closeModal()
+		LookupPage.Open(if userId then tostring(userId) else name)
+	end)
+end
+
+function TicketsPage.CreateSection(parent: Instance, order: number, caption: string): Frame
+	local section = newFrame({
+		Name = caption,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	addList(section, nil, 6)
+	newLabel({
+		Name = "Caption",
+		Text = string.upper(caption),
+		FontFace = FONT.SemiBold,
+		TextColor3 = THEME.Muted,
+		TextSize = 11,
+		Size = UDim2.new(1, 0, 0, 14),
+		LayoutOrder = 0,
+		Parent = section,
+	})
+	return section
+end
+
+function TicketsPage.CreateAnswer(parent: Instance, order: number, answer: TicketAnswer)
+	local card = newFrame({
+		Name = "Answer",
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = THEME.Surface,
+		BackgroundTransparency = THEME.SurfaceTransparency,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	addCorner(card)
+	addPadding(card, 10, 12)
+	addList(card, nil, 4)
+	local heading = newFrame({ Name = "Heading", Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1, Parent = card })
+	addList(heading, Enum.FillDirection.Horizontal, 8, { VerticalAlignment = Enum.VerticalAlignment.Center })
+	newLabel({
+		Name = "Staff",
+		Text = answer.StaffName,
+		FontFace = FONT.SemiBold,
+		TextSize = THEME.TextSize.Small,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 18),
+		LayoutOrder = 1,
+		Parent = heading,
+	})
+	newLabel({
+		Name = "Time",
+		Text = if answer.At then formatDateTime(answer.At) else "Unknown time",
+		TextColor3 = THEME.Muted,
+		TextSize = THEME.TextSize.Caption,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 18),
+		LayoutOrder = 2,
+		Parent = heading,
+	})
+	newParagraph({ Name = "Text", Text = answer.Text, LayoutOrder = 2, Parent = card })
+end
+
+function TicketsPage.Open(summary: TicketSummary)
+	local body, footer = openModal(
+		string.format("%s reported %s", summary.Username, summary.TargetName),
+		if summary.CreatedAt then "Sent " .. formatDateTime(summary.CreatedAt) else nil
+	)
+	local shown: any = {
+		Id = summary.Id,
+		Summary = summary,
+		Ticket = nil, -- once it's loaded
+		Expected = 0, -- how many answers it has, as far as the server told
+		Closing = false,
+		Token = 0,
+		Body = body,
+	}
+	TicketsPage.Shown = shown
+	Modal.OnClose = function()
+		TicketsPage.Shown = nil
+		Composer.Detach(TicketsPage.Composer)
+		if TicketsPage.Closed[shown.Id] then
+			TicketsPage.Composer.Drafts[shown.Id] = nil
+		end
+	end
+
+	local people = newFrame({ Name = "People", Size = UDim2.new(1, 0, 0, 56), LayoutOrder = 1, Parent = body })
+	addList(people, Enum.FillDirection.Horizontal, 10)
+	TicketsPage.CreatePerson(people, 1, "Reported player", summary.TargetName, summary.TargetId)
+	TicketsPage.CreatePerson(people, 2, "Sent by", summary.Username, summary.UserId)
+
+	-- filled by Render; the text box is outside of it, so it isn't touched when something changes
+	shown.Details = newFrame({
+		Name = "Details",
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = 2,
+		Visible = false,
+		Parent = body,
+	})
+	addList(shown.Details, nil, 14)
+	shown.State = newStateView(body, 3)
+	shown.Answer = TicketsPage.CreateSection(body, 4, "Your answer")
+	shown.Hint = Composer.Build(TicketsPage.Composer, shown.Answer, 1, footer)
+	shown.CloseButton = newConfirmButton({
+		Name = "CloseTicket",
+		Text = "Close ticket",
+		LayoutOrder = 1,
+		Parent = footer,
+	}, "Confirm close", function(setBusy)
+		TicketsPage.Close(shown, setBusy)
+	end)
+	shown.Done = newButton({ Name = "Done", Text = "Done", LayoutOrder = 4, Parent = footer }, "secondary", closeModal)
+
+	Composer.Open(TicketsPage.Composer, shown.Id)
+	TicketsPage.PaintDialog(shown)
+	task.spawn(TicketsPage.Fetch, shown)
+end
+
+-- what can be done with the ticket in the dialog
+function TicketsPage.PaintDialog(shown: any)
+	local composer = TicketsPage.Composer
+	local loaded = shown.Ticket ~= nil
+	local closed = loaded and shown.Ticket.Closed
+	composer.Locked = not loaded or closed or shown.Closing
+	Composer.Paint(composer)
+	if composer.Button then
+		composer.Button.Visible = not closed
+	end
+	shown.CloseButton.Visible = not closed
+	if not shown.Closing then
+		setButtonEnabled(shown.CloseButton, loaded)
+	end
+	shown.Done.Visible = closed
+	-- an answer that was being written when it got closed can still be copied
+	shown.Answer.Visible = loaded and (not closed or composer.Drafts[shown.Id] ~= nil)
+	shown.Hint.Text = if closed
+		then "This ticket was closed, so it can't be answered any more."
+		else string.format("%s sees your answer in the game. You can send %s.", shown.Summary.Username, Composer.Pace())
+	shown.Hint.TextColor3 = if closed then THEME.Warning else THEME.Muted
+end
+
+function TicketsPage.Render(shown: any)
+	local ticket: Ticket = shown.Ticket
+	local details: Frame = shown.Details
+	local isTyping = TicketsPage.Composer.Box ~= nil and TicketsPage.Composer.Box:IsFocused()
+	local before = shown.Answer.AbsolutePosition.Y
+	for _, child in details:GetChildren() do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+	details.Visible = true
+	shown.State.Set(nil)
+
+	if ticket.Closed then
+		local notice = newFrame({
+			Name = "Closed",
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = THEME.Warning,
+			BackgroundTransparency = 0.88,
+			Size = UDim2.new(1, 0, 0, 0),
+			LayoutOrder = 1,
+			Parent = details,
+		})
+		addCorner(notice)
+		addPadding(notice, 10, 12)
+		newParagraph({
+			Name = "Message",
+			Text = "This ticket was closed"
+				.. (if ticket.ClosedBy and ticket.ClosedBy ~= "" then " by " .. ticket.ClosedBy else "")
+				.. (if ticket.ClosedAt then " on " .. formatDateTime(ticket.ClosedAt) else "")
+				.. ".",
+			TextColor3 = THEME.Warning,
+			TextSize = THEME.TextSize.Small,
+			Parent = notice,
+		})
+	end
+	newParagraph({
+		Name = "Text",
+		Text = ticket.Reason or "No reason given.",
+		TextColor3 = if ticket.Reason then THEME.Text else THEME.Muted,
+		LayoutOrder = 1,
+		Parent = TicketsPage.CreateSection(details, 2, "Reason"),
+	})
+	if ticket.Evidence then
+		-- can be selected and copied, as it's often a link
+		newCopyField({
+			Name = "Text",
+			AutomaticSize = Enum.AutomaticSize.Y,
+			FontFace = FONT.Regular,
+			MultiLine = true,
+			Text = ticket.Evidence,
+			TextSize = THEME.TextSize.Body,
+			TextTruncate = Enum.TextTruncate.None,
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			Size = UDim2.new(1, 0, 0, 0),
+			LayoutOrder = 1,
+			Parent = TicketsPage.CreateSection(details, 3, "Evidence"),
+		})
+	end
+	if ticket.Notes then
+		newParagraph({
+			Name = "Text",
+			Text = ticket.Notes,
+			LayoutOrder = 1,
+			Parent = TicketsPage.CreateSection(details, 4, "Notes"),
+		})
+	end
+	local answers = TicketsPage.CreateSection(details, 5, "Answers")
+	for index, answer in ticket.Answers do
+		TicketsPage.CreateAnswer(answers, index, answer)
+	end
+	if #ticket.Answers == 0 then
+		newParagraph({
+			Name = "Empty",
+			Text = "Nobody has answered yet.",
+			TextColor3 = THEME.Muted,
+			TextSize = THEME.TextSize.Small,
+			LayoutOrder = 1,
+			Parent = answers,
+		})
+	end
+	TicketsPage.PaintDialog(shown)
+
+	if isTyping then
+		-- new answers go above the text box: keep it where it is (once there's a new layout)
+		task.delay(0.05, function()
+			if TicketsPage.Shown == shown then
+				local moved = shown.Answer.AbsolutePosition.Y - before
+				shown.Body.CanvasPosition += Vector2.new(0, moved / math.max(Shell.Scale.Scale, 0.01))
+			end
+		end)
+	end
+end
+
+-- takes over what the server says about a ticket, in the list and in the dialog. Answers never go away and closed tickets
+-- stay closed, so it doesn't matter when this comes in late
+function TicketsPage.Apply(ticket: Ticket)
+	local id = ticket.Summary.Id
+	if ticket.Closed then
+		TicketsPage.MarkClosed(id)
+	elseif TicketsPage.Closed[id] then
+		ticket.Closed = true
+	else
+		TicketsPage.Put(ticket.Summary)
+		TicketsPage.Sort()
+		TicketsPage.Paint()
+	end
+
+	local shown = TicketsPage.Shown
+	if shown == nil or shown.Id ~= id then
+		return
+	end
+	local before: Ticket? = shown.Ticket
+	if before then
+		if #before.Answers > #ticket.Answers then
+			ticket.Answers = before.Answers
+		end
+		ticket.ClosedBy = ticket.ClosedBy or before.ClosedBy
+		ticket.ClosedAt = ticket.ClosedAt or before.ClosedAt
+	end
+	shown.Ticket = ticket
+	TicketsPage.Render(shown)
+	local latest = ticket.Answers[#ticket.Answers]
+	if before and #ticket.Answers > #before.Answers and latest.StaffId ~= localPlayer.UserId then
+		toast(latest.StaffName .. " just answered this ticket.", "info")
+	end
+end
+
+function TicketsPage.Fetch(shown: any)
+	shown.Token += 1
+	shown.Expected = 0
+	local token = shown.Token
+	if shown.Ticket == nil then
+		shown.State.Set("loading", "Loading the ticket…")
+	end
+	local ticket = TicketsPage.ReadTicket(invoke("GETHELPTICKET", shown.Id, shown.Summary.UserId))
+	if TicketsPage.Shown ~= shown or token ~= shown.Token then
+		return
+	end
+	if ticket and ticket.Summary.Id == shown.Id then
+		TicketsPage.Apply(ticket)
+	elseif shown.Ticket == nil or not shown.Ticket.Closed then
+		shown.State.Set(
+			"error",
+			if shown.Ticket == nil
+				then "Couldn't load this ticket. The server may be busy."
+				else "Couldn't load the latest answers.",
+			function()
+				TicketsPage.Fetch(shown)
+			end
+		)
+	end
+end
+
+-- after something happened to the ticket in the dialog, unless that already shows it (like someone's own answer)
+TicketsPage.Refetch = App.Fold(0.5, function()
+	local shown = TicketsPage.Shown
+	if shown == nil then
+		return
+	end
+	local ticket: Ticket? = shown.Ticket
+	if ticket == nil or #ticket.Answers < shown.Expected or (ticket.Closed and ticket.ClosedBy == nil) then
+		TicketsPage.Fetch(shown)
+	end
+end)
+
+-- for when the server may know something about it that the dialog doesn't show
+function TicketsPage.FetchAgain(ticketId: string)
+	local shown = TicketsPage.Shown
+	if shown and shown.Id == ticketId then
+		shown.Expected = math.huge
+		TicketsPage.Refetch()
+	end
+end
+
+function TicketsPage.Close(shown: any, setBusy: (busyText: string?) -> ())
+	if TicketsPage.Composer.Sending == shown.Id then
+		-- if the ticket was closed first, the answer would be refused
+		toast("Your answer is still on its way.", "info")
+		return
+	end
+	shown.Closing = true
+	setBusy("Closing…")
+	TicketsPage.PaintDialog(shown)
+	local result = invoke("RESOLVEHELPTICKET", shown.Id, shown.Summary.UserId)
+	shown.Closing = false
+	local reply: { [string]: any } = if type(result) == "table" then result else {}
+	-- without an answer, the event about it can still have said that it worked
+	if reply.Ok == true or (result == nil and TicketsPage.Closed[shown.Id]) then
+		toast("Ticket closed.", "success")
+		TicketsPage.MarkClosed(shown.Id)
+		if TicketsPage.Shown == shown then
+			closeModal()
+		end
+		return
+	end
+	local message = asString(reply.Message)
+	toast(if message and message ~= "" then message else "Couldn't close the ticket. Try again in a moment.", "warning")
+	setBusy(nil)
+	if TicketsPage.Shown == shown then
+		TicketsPage.PaintDialog(shown)
+	end
+	if type(result) == "table" then
+		TicketsPage.FetchAgain(shown.Id) -- someone else may have been faster
+	end
 end
 
 ----------------------------------------------------------------
@@ -5633,10 +7353,20 @@ Nav.Register({
 	end,
 })
 Nav.Register({
+	Id = "tickets",
+	Title = "Help Tickets",
+	Icon = ICONS.HelpTickets,
+	Order = 7,
+	Frame = TicketsPage.Frame,
+	Available = function()
+		return App.Config.Permissions.HelpTickets
+	end,
+})
+Nav.Register({
 	Id = "assistant",
 	Title = "AI Assistant",
 	Icon = ICONS.AI,
-	Order = 7,
+	Order = 8,
 	Frame = AssistantPage.Frame,
 	Available = function()
 		return App.Config.Permissions.AI
@@ -5646,7 +7376,7 @@ Nav.Register({
 	Id = "settings",
 	Title = "Settings",
 	Icon = ICONS.Settings,
-	Order = 8,
+	Order = 9,
 	Frame = SettingsPage.Frame,
 	Available = always,
 })
@@ -5658,7 +7388,10 @@ App.Refreshing = false
 App.RefreshQueued = false
 App.LoadAttempted = false
 App.HelpAllowed = false
+App.TicketsAllowed = false
 App.ManageInfractions = false
+App.NotesAllowed = false
+App.DeleteNotesAllowed = false
 
 function App.ApplyTheme(rawId: any, transparency: any)
 	local id = toImageId(rawId)
@@ -5705,12 +7438,25 @@ function App.ApplyConfig()
 			HelpPage.Clear()
 		end
 	end
+	if permissions.HelpTickets ~= App.TicketsAllowed then
+		App.TicketsAllowed = permissions.HelpTickets
+		if permissions.HelpTickets then
+			task.spawn(TicketsPage.Load)
+		else
+			TicketsPage.Clear()
+		end
+	end
 	if permissions.ManageInfractions ~= App.ManageInfractions then
 		App.ManageInfractions = permissions.ManageInfractions
 		local info = LookupPage.Info
 		if info then
 			task.spawn(LookupPage.LoadInfractions, info.UserID)
 		end
+	end
+	if permissions.Notes ~= App.NotesAllowed or permissions.DeleteNotes ~= App.DeleteNotesAllowed then
+		App.NotesAllowed = permissions.Notes
+		App.DeleteNotesAllowed = permissions.DeleteNotes
+		LookupPage.ShowNotes()
 	end
 end
 
@@ -5767,6 +7513,8 @@ local panelHandlers: { [string]: (...any) -> () } = {
 	updatepanel = function()
 		App.Refresh()
 		HomePage.ScheduleQuickActions()
+		-- the server sends this when the panel opens again too, and messages about tickets in other servers can get lost
+		TicketsPage.Load()
 	end,
 	updatepaneltheme = function(themeId: any, transparency: any)
 		App.ApplyTheme(themeId, transparency)
@@ -5793,6 +7541,12 @@ local panelHandlers: { [string]: (...any) -> () } = {
 		if typeof(member) == "Instance" and member:IsA("Player") then
 			HelpPage.Remove(member.UserId)
 		end
+	end,
+	helpticket = function(op: any, ticket: any)
+		TicketsPage.Live(op, ticket)
+	end,
+	playernotes = function(userId: any)
+		LookupPage.NotesChanged(asNumber(userId))
 	end,
 	webstatus = function(web: any)
 		App.Config.Web = readWeb(web)
@@ -5868,12 +7622,13 @@ for _, member in Players:GetPlayers() do
 end
 
 ----------------------------------------------------------------
--- ticker: clock, uptime and help request waits once per second; cooldown labels when they change
+-- ticker: clock, uptime and how long help requests and tickets wait once per second; cooldown labels when they change
 ----------------------------------------------------------------
 local lastSecond = -1
 
 lifetime.add(RunService.Heartbeat:Connect(function()
 	App.UpdateCooldown()
+	Composer.Tick()
 	if not gui.Enabled then
 		return
 	end
@@ -5883,6 +7638,7 @@ lifetime.add(RunService.Heartbeat:Connect(function()
 		Shell.Clock.Text = formatClock()
 		HomePage.TickUptime()
 		HelpPage.Tick()
+		TicketsPage.Tick()
 	end
 end))
 

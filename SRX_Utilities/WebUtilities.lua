@@ -3,10 +3,11 @@
 
 	Connects this experience to the SRX web panel (https://sr-studios.onrender.com/srx by default):
 	- heartbeats tell the panel which servers are live, which staff are online and which theme each staff member uses
-	- new and removed infractions are mirrored to the panel
-	- bans, unbans, kicks, warnings, announcements and lookups queued on the panel are carried out here (Roblox filters
-	  everything typed there before players see it)
+	- new and removed infractions, notes about players and help tickets are mirrored to the panel
+	- bans, unbans, kicks, warnings, announcements, lookups, notes, ticket answers and so on queued on the panel are carried
+	  out here (Roblox filters everything typed there before players see it)
 	- request spam detected by the remote rate limiter is reported to the panel
+	- staff alerts go to the Discord channel connected on the panel (see AlertUtilities)
 
 	Everything is off until WebSettings.Enabled is true and a connection key is set (see SRXAdminSettings).
 ]]
@@ -27,6 +28,8 @@ local serverUtil = require(UTILITIES.ServerUtilities)
 local logUtil = require(UTILITIES.LogUtilities)
 local webhookUtil = require(UTILITIES.WebhookUtilities)
 local crossServer = require(UTILITIES.CrossServerUtilities)
+local ticketUtil = require(UTILITIES.TicketUtilities)
+local noteUtil = require(UTILITIES.NoteUtilities)
 ----------------------------------------------------------------
 local HttpService = game:GetService("HttpService")
 local MessagingService = game:GetService("MessagingService")
@@ -62,12 +65,20 @@ local MAX_REMOVED_PER_REQUEST = 500
 -- announcements go to the other servers in messages of up to 1 kB
 local MAX_REASON_BYTES = 400
 local MAX_ANNOUNCEMENT_BYTES = 800
+local MAX_STAFF_TEXT_BYTES = 2000 -- of notes and ticket answers, which are 500 characters at most
+-- the web panel takes up to 20 tickets and 10 alerts per request
+local MAX_TICKETS_PER_REQUEST = 20
+local MAX_TICKET_BYTES = 150000
+local MAX_ALERTS_PER_REQUEST = 10
+local ALERTS_KEPT_FOR = 600 -- seconds an alert that couldn't be sent yet is still worth sending
+local MAX_LOOKUP_NOTE_BYTES = 60000
+local MAX_RANK = 1000000 -- the highest rank the web panel knows
 -- the web panel lists a server for 3 minutes after its last heartbeat
 local CONNECTION_TIMEOUT = 180
 -- errors that mean "try again later" rather than "this will never work"
 local RETRYABLE_ERRORS = {rate_limited = true, paused = true, budget = true, network_error = true, server_error = true}
 -- the web panel's actions this version can run (sent with the config, so the panel only offers these)
-local WEB_ACTIONS = {"ban","unban","kick","warn","announce","lookup","deleteInfraction","setRank","command"}
+local WEB_ACTIONS = {"ban","unban","kick","warn","announce","lookup","deleteInfraction","setRank","command","addNote","deleteNote","answerTicket","closeTicket"}
 
 local jobId = game.JobId ~= "" and game.JobId or "studio"
 -- the version of the place this server runs, which tells the web panel whether it's from before an update. Reserved
@@ -83,7 +94,7 @@ local function getWebSettings()
 end
 
 local function getVersion()
-	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.4.0")
+	return tostring(_G.SRX_ADMINSYS:GetAttribute("ADMIN_VERSION") or "3.5.0")
 end
 
 local function clamp(value,minimum,maximum,default)
@@ -122,6 +133,11 @@ local state = {
 	ConfigRetryQueued = false;
 	-- whether the web panel takes log entries (its heartbeat answer says so); nil until it has answered
 	AcceptsLogs = nil;
+	-- the same for notes about players and help tickets, and for alerts, which need a Discord channel connected there
+	AcceptsNotes = nil;
+	AcceptsTickets = nil;
+	AcceptsAlerts = nil;
+	Starting = true; -- until it's clear whether this server uses the web panel at all
 }
 
 local started = false
@@ -131,6 +147,9 @@ local queuedInfractionEvents = {}
 local queuedStaff = {} -- [userId] = their staff entry, taken when queued so it can still be sent after they leave
 local queuedStaffRemovals = {} -- [userId] = true
 local queuedIncidents = {}
+local queuedNotes = {}
+local queuedTickets = {} -- [ticket id] = the ticket as it is now
+local queuedAlerts = {} -- {Alert, At = os.clock(), Fallback = function() when it couldn't be sent in time}
 -- [actionId] = "running", or { ok, error, result } once done. A re-delivered action is answered again instead of being
 -- carried out twice.
 local actionOutcomes = {}
@@ -141,6 +160,8 @@ local heartbeatInFlight,pollInFlight,flushInFlight = false,false,false
 local nextHeartbeatAt,nextPollAt,nextFlushAt = 0,0,0
 -- log entries wait until then when the web panel's log allowance for this experience is used up
 local nextLogsAt = 0
+local ALERTS_RETRY = 15 -- seconds alerts wait after the web panel turned some away, so everything else gets its turn
+local nextAlertsAt = 0
 local lastBroadcastStatus = nil
 
 ----------------------------------------------------------------
@@ -229,6 +250,59 @@ local function toWireInfraction(record,fallbackId)
 		time = tonumber(record.InfractionTime) or os.time();
 		deletable = record.CanDelete == true;
 		source = "game";
+	}
+end
+
+-- the settings the web panel offers staff preset reasons, notes, help tickets and alerts by
+local function staffToolsConfig()
+	local presets = {}
+	for _,preset in ipairs(serverUtil.GetPresetReasons()) do
+		table.insert(presets,{name = preset.Name, reason = preset.Reason, days = preset.Days, commands = preset.Commands})
+	end
+	local webhooks = SETTINGS.WebhookSettings
+	local alerts = if typeof(webhooks) == "table" then webhooks.STAFF_ALERTS else nil
+	return {
+		presetReasons = presets;
+		notes = {
+			enabled = noteUtil.IsEnabled();
+			minRank = clamp(noteUtil.MinRank(),-MAX_RANK,MAX_RANK,0);
+			deleteRank = clamp(noteUtil.DeleteRank(),-MAX_RANK,MAX_RANK,MAX_RANK);
+		};
+		tickets = {enabled = ticketUtil.IsEnabled(), minRank = clamp(ticketUtil.MinRank(),-MAX_RANK,MAX_RANK,1)};
+		alerts = {enabled = typeof(alerts) == "table" and alerts.Enabled == true};
+	}
+end
+
+local function toWireNote(note)
+	return {id = note.Id, text = note.Text, staffId = note.StaffId, time = note.Time, source = note.Source}
+end
+
+local function toWireTicket(ticket)
+	local answers = {}
+	for _,answer in ipairs(ticket.Answers) do
+		table.insert(answers,{
+			id = answer.Id;
+			staffId = answer.StaffId;
+			staffName = answer.StaffName;
+			text = answer.Text;
+			time = answer.At;
+			source = answer.Source;
+		})
+	end
+	return {
+		id = ticket.Id;
+		userId = ticket.UserId;
+		username = ticket.Username;
+		targetId = ticket.TargetId;
+		targetName = ticket.TargetName;
+		reason = ticket.Reason;
+		evidence = ticket.Evidence;
+		notes = ticket.Notes;
+		time = ticket.CreatedAt;
+		status = ticket.Status;
+		answers = answers;
+		closedAt = ticket.ClosedAt;
+		closedBy = if ticket.ClosedBy then {userId = ticket.ClosedBy.UserId, username = ticket.ClosedBy.Username} else nil;
 	}
 end
 
@@ -386,6 +460,7 @@ local function buildConfig()
 
 	local administrative = SETTINGS.AdministrativeSettings or {}
 	local banSettings = SETTINGS.BanSettings or {}
+	local staffTools = staffToolsConfig()
 
 	return {
 		ranks = ranks;
@@ -403,6 +478,10 @@ local function buildConfig()
 		excludeAltsInBans = banSettings.ExcludeAltsInBans == true;
 		actions = WEB_ACTIONS;
 		saveRanks = playerUtil.SavesRanks();
+		presetReasons = staffTools.presetReasons;
+		notes = staffTools.notes;
+		tickets = staffTools.tickets;
+		alerts = staffTools.alerts;
 	}
 end
 
@@ -456,6 +535,7 @@ local function markTurnedOff()
 	state.Problem = problem
 	state.Connected = false
 	state.AcceptsLogs = nil
+	state.AcceptsAlerts = false
 	logUtil.SetUploading(false)
 	broadcastStatusIfChanged()
 end
@@ -564,8 +644,13 @@ local function request(method:string,path:string,body:any?,isUpload:boolean?)
 	local status = response.StatusCode
 	if status == 429 then
 		local retryAfter = tonumber(getHeader(response.Headers,"retry-after")) or (typeof(decoded) == "table" and tonumber(decoded.retryAfter)) or 30
-		local turnedOff = typeof(decoded) == "table" and decoded.error == "turned_off"
-		pause(math.clamp(retryAfter,1,600),isUpload and not turnedOff)
+		local code = if typeof(decoded) == "table" then decoded.error else nil
+		local turnedOff = code == "turned_off"
+		-- the web panel can't save how a note or a ticket answer went while the database for those is down. Only that waits
+		-- then: other actions would be given to another server, and done twice, if theirs weren't acknowledged in time.
+		if isUpload or code ~= "database_unavailable" then
+			pause(math.clamp(retryAfter,1,600),isUpload and not turnedOff)
+		end
 		if turnedOff then
 			markTurnedOff()
 		else
@@ -650,6 +735,16 @@ local function sendHeartbeat(closing:boolean?)
 		if acceptsLogs ~= state.AcceptsLogs then
 			state.AcceptsLogs = acceptsLogs
 			logUtil.SetUploading(acceptsLogs)
+		end
+		-- the same goes for what came with SRX 3.5
+		state.AcceptsNotes = response.notes == true
+		state.AcceptsTickets = response.tickets == true
+		state.AcceptsAlerts = response.alerts == true
+		if not state.AcceptsNotes then
+			table.clear(queuedNotes)
+		end
+		if not state.AcceptsTickets then
+			table.clear(queuedTickets)
 		end
 
 		local sentConfig = body.config ~= nil
@@ -846,7 +941,18 @@ actionHandlers.lookup = function(targetId:number)
 		}
 	end
 
-	return true,{banned = banInfo ~= nil and banInfo.Banned == true, ban = ban, infractions = list}
+	local notes = nil
+	if noteUtil.IsEnabled() and state.AcceptsNotes == true then
+		local bytes = 0
+		for _,note in ipairs(noteUtil.Get(targetId) or {}) do
+			bytes += #note.Text + 150
+			if bytes > MAX_LOOKUP_NOTE_BYTES then break end
+			notes = notes or {}
+			table.insert(notes,toWireNote(note))
+		end
+	end
+
+	return true,{banned = banInfo ~= nil and banInfo.Banned == true, ban = ban, infractions = list, notes = notes}
 end
 
 -- the staff member behind an action, for the actions that run like their commands. The web panel sends their rank.
@@ -917,6 +1023,62 @@ actionHandlers.setrank = function(targetId:number,params,actorId:number,action)
 		return true,{rankId = rankId, rankName = rankName, where = "saved"}
 	end
 	return false,WEB_PROBLEMS[saved] or tostring(saved)
+end
+
+actionHandlers.addnote = function(targetId:number,params,actorId:number)
+	if not noteUtil.IsEnabled() then
+		return false,"Notes are turned off in this game."
+	elseif typeof(params.noteId) ~= "string" then
+		return false,"the action is missing its note"
+	end
+	local text = filterText(params.text,actorId,MAX_STAFF_TEXT_BYTES)
+	if text == nil or text == "" then
+		return false,"Roblox couldn't filter the note, so it wasn't saved."
+	end
+	local note,problem = noteUtil.Add(targetId,{Id = params.noteId, Text = text, StaffId = actorId, Source = "web"})
+	if note == nil then
+		return false,problem
+	end
+	return true,{recorded = true, shown = shownInstead(params.text,text)}
+end
+
+actionHandlers.deletenote = function(targetId:number,params,actorId:number)
+	if typeof(params.noteId) ~= "string" then
+		return false,"the action is missing its note"
+	end
+	return noteUtil.Delete(targetId,params.noteId,actorId)
+end
+
+actionHandlers.answerticket = function(targetId:number,params,actorId:number,action)
+	if typeof(params.ticketId) ~= "string" or typeof(params.answerId) ~= "string" then
+		return false,"the action is missing its ticket"
+	end
+	local text = filterText(params.text,actorId,MAX_STAFF_TEXT_BYTES)
+	if text == nil or text == "" then
+		return false,"Roblox couldn't filter the answer, so it wasn't sent."
+	end
+	local ticket,deliver = ticketUtil.Answer(targetId,params.ticketId,{
+		Id = params.answerId;
+		StaffId = actorId;
+		StaffName = webActor(action,params).Name;
+		Text = text;
+		Source = "web";
+	})
+	if ticket == nil then
+		return false,deliver
+	end
+	-- it takes a moment to find out that a player isn't in any server, which kicks and bans don't wait for
+	return function()
+		return true,{shown = shownInstead(params.text,text), delivered = deliver()}
+	end
+end
+
+actionHandlers.closeticket = function(targetId:number,params,actorId:number,action)
+	if typeof(params.ticketId) ~= "string" then
+		return false,"the action is missing its ticket"
+	end
+	local ticket,problem = ticketUtil.Close(targetId,params.ticketId,{UserId = actorId, Username = webActor(action,params).Name})
+	return ticket ~= nil,problem
 end
 
 -- the commands the web panel has its own actions for
@@ -1020,6 +1182,8 @@ local function sendAck(actionId:string)
 	end
 end
 
+-- handlers return whether it worked, and the result or why not. Or a function that returns these: what it does can take a
+-- while, so the next action doesn't wait for it.
 local function processAction(action)
 	if typeof(action) ~= "table" or action.id == nil then return end
 	local actionId = tostring(action.id)
@@ -1039,30 +1203,36 @@ local function processAction(action)
 	local actorId = typeof(action.actor) == "table" and tonumber(action.actor.userId) or nil
 	local targetId = tonumber(action.targetId)
 
-	local handler = actionHandlers[actionType]
-	local ok,result,errorMessage = false,nil,nil
-
-	if handler == nil then
-		errorMessage = "this SRX version does not support '"..actionType.."' actions"
-	elseif actorId == nil or (targetId == nil and actionType ~= "announce" and actionType ~= "command") then
-		errorMessage = "the action is missing its target or staff member"
-	else
-		local succ,handlerOk,handlerResult = pcall(handler,targetId,params,actorId,action)
+	local function finish(succ:boolean,ok:any,result:any)
+		local problem = nil
 		if not succ then
-			errorMessage = tostring(handlerOk)
-		elseif handlerOk then
-			ok,result = true,handlerResult
-		else
-			errorMessage = tostring(handlerResult)
+			problem = tostring(ok)
+		elseif not ok then
+			problem = tostring(result)
 		end
+		rememberOutcome(actionId,{
+			ok = problem == nil;
+			error = problem and string.sub(problem,1,500) or nil;
+			result = if problem == nil then result else nil;
+		})
+		sendAck(actionId)
 	end
 
-	rememberOutcome(actionId,{
-		ok = ok;
-		error = errorMessage and string.sub(errorMessage,1,500) or nil;
-		result = result;
-	})
-	sendAck(actionId)
+	local handler = actionHandlers[actionType]
+	if handler == nil then
+		finish(true,false,"this SRX version does not support '"..actionType.."' actions")
+	elseif actorId == nil or (targetId == nil and actionType ~= "announce" and actionType ~= "command") then
+		finish(true,false,"the action is missing its target or staff member")
+	else
+		local succ,ok,result = pcall(handler,targetId,params,actorId,action)
+		if succ and typeof(ok) == "function" then
+			task.spawn(function()
+				finish(pcall(ok))
+			end)
+		else
+			finish(succ,ok,result)
+		end
+	end
 end
 
 local function pollActions()
@@ -1118,6 +1288,30 @@ local function requeueBatch(list,batch)
 	end
 end
 
+local ticketsWait = false -- whether the web panel couldn't take the help tickets the last time
+local function sendTickets()
+	if state.AcceptsTickets ~= true or next(queuedTickets) == nil then
+		ticketsWait = false
+		return
+	end
+	local batch,bytes = {},0
+	for ticketId,ticket in pairs(queuedTickets) do
+		local size = #HttpService:JSONEncode(ticket)
+		if #batch >= MAX_TICKETS_PER_REQUEST or (#batch > 0 and bytes + size > MAX_TICKET_BYTES) then break end
+		bytes += size
+		table.insert(batch,ticket)
+		queuedTickets[ticketId] = nil
+	end
+	local _,err = request("POST","/api/srx/v1/game/tickets",{tickets = batch},true)
+	ticketsWait = err ~= nil and RETRYABLE_ERRORS[err] == true
+	if ticketsWait then
+		for _,ticket in ipairs(batch) do
+			-- (unless it changed in the meantime)
+			queuedTickets[ticket.id] = queuedTickets[ticket.id] or ticket
+		end
+	end
+end
+
 local function flushQueues()
 	if flushInFlight then return end
 	flushInFlight = true
@@ -1125,6 +1319,34 @@ local function flushQueues()
 	for actionId in pairs(pendingAcks) do
 		if os.clock() < state.PausedUntil then break end
 		sendAck(actionId)
+	end
+
+	-- alerts come first: when the web panel can't take something else, everything after that waits. Only help tickets go
+	-- before them, so a ticket is there when someone presses a button of its alert, unless they're what it can't take.
+	local ticketsFirst = not ticketsWait
+	if ticketsFirst then
+		sendTickets()
+	end
+	if state.AcceptsAlerts == true and #queuedAlerts > 0 and os.clock() >= nextAlertsAt then
+		local batch,alerts = {},{}
+		while #queuedAlerts > 0 and #batch < MAX_ALERTS_PER_REQUEST do
+			local queued = table.remove(queuedAlerts,1)
+			if os.clock() - queued.At < ALERTS_KEPT_FOR then
+				table.insert(batch,queued)
+				table.insert(alerts,queued.Alert)
+			elseif queued.Fallback then
+				task.spawn(queued.Fallback)
+			end
+		end
+		if #batch > 0 then
+			local _,err = request("POST","/api/srx/v1/game/alerts",{alerts = alerts},true)
+			if err ~= nil and RETRYABLE_ERRORS[err] then
+				requeueBatch(queuedAlerts,batch)
+			end
+			if err == "rate_limited" then
+				nextAlertsAt = os.clock() + ALERTS_RETRY
+			end
+		end
 	end
 
 	if #queuedInfractionEvents > 0 then
@@ -1181,6 +1403,18 @@ local function flushQueues()
 		end
 	end
 
+	if state.AcceptsNotes == true and #queuedNotes > 0 then
+		local batch = takeBatch(queuedNotes,MAX_EVENTS_PER_REQUEST)
+		local _,err = request("POST","/api/srx/v1/game/notes",{events = batch},true)
+		if err ~= nil and RETRYABLE_ERRORS[err] then
+			requeueBatch(queuedNotes,batch)
+		end
+	end
+
+	if not ticketsFirst then
+		sendTickets()
+	end
+
 	if state.AcceptsLogs == true and os.clock() >= nextLogsAt and logUtil.HasWaiting() then
 		local batch = logUtil.TakeEntries(MAX_LOGS_PER_REQUEST,MAX_LOG_BYTES)
 		-- the batch's size is only estimated, and escaping makes JSON bigger: halve it until the body fits
@@ -1231,6 +1465,24 @@ local function registerListeners()
 	playerUtil.AddListener("InfractionDeleted",function(userId,infractionId,staffId)
 		if getWebSettings().SyncInfractions == false then return end
 		queueInfractionEvent({op = "delete", targetId = tonumber(userId), infractionId = tostring(infractionId), staffId = tonumber(staffId)})
+	end)
+
+	noteUtil.OnCreated(function(userId,note)
+		table.insert(queuedNotes,{op = "create", targetId = userId, note = toWireNote(note)})
+		while #queuedNotes > MAX_QUEUED_EVENTS do
+			table.remove(queuedNotes,1)
+		end
+	end)
+
+	noteUtil.OnDeleted(function(userId,noteId,staffId)
+		table.insert(queuedNotes,{op = "delete", targetId = userId, noteId = noteId, staffId = staffId})
+		while #queuedNotes > MAX_QUEUED_EVENTS do
+			table.remove(queuedNotes,1)
+		end
+	end)
+
+	ticketUtil.OnChange(function(_op,ticket)
+		queuedTickets[ticket.Id] = toWireTicket(ticket)
 	end)
 
 	playerUtil.AddListener("StaffUpdated",function(plr)
@@ -1321,10 +1573,7 @@ local function resolveAuthorization(web):(any,string?)
 	return "Bearer "..key,nil
 end
 
-module.Start = function()
-	if started then return end
-	started = true
-
+local function start()
 	-- log entries kept since the server started are only for the web panel
 	local web = getWebSettings()
 	if web.Enabled ~= true then
@@ -1386,6 +1635,41 @@ module.Start = function()
 	end)
 
 	task.spawn(scheduler)
+end
+
+module.Start = function()
+	if started then return end
+	started = true
+	start()
+	state.Starting = false
+end
+
+-- hands a staff alert (see AlertUtilities) to the web panel, for the Discord channel connected there. Returns whether it
+-- takes it, or nil while that isn't known yet. With a fallback, it's not taken while the web panel can't be reached, and
+-- fallback() is called when it couldn't be sent in time.
+module.SendAlert = function(alert:any,fallback:(() -> ())?):boolean?
+	if state.Starting then return nil end
+	if not state.Enabled then return false end
+	if state.AcceptsAlerts == nil then return nil end
+	if not state.AcceptsAlerts or (fallback ~= nil and not state.Connected) then return false end
+	table.insert(queuedAlerts,{Alert = alert, At = os.clock(), Fallback = fallback})
+	while #queuedAlerts > MAX_QUEUED_EVENTS do
+		table.remove(queuedAlerts,1)
+	end
+	return true
+end
+
+-- the address of something on the web panel, like {tab = "users", user = 123}, or nil when this server isn't connected to it
+module.GetPanelLink = function(place:{[string]: any}):string?
+	if not state.Connected then return nil end
+	local parts = {string.format("experience=%.0f",game.GameId)}
+	for _,name in ipairs({"tab","user","ticket","do"}) do
+		local value = place[name]
+		if value ~= nil then
+			table.insert(parts,name.."="..HttpService:UrlEncode(if typeof(value) == "number" then string.format("%.0f",value) else tostring(value)))
+		end
+	end
+	return state.PanelUrl.."?"..table.concat(parts,"&")
 end
 
 -- called from BindToClose: pushes anything still queued and tells the panel this server is gone

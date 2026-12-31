@@ -140,13 +140,47 @@ module.AdministrativeSettings = {
 		HandlerMinRank = 1; -- the minimum rank to respond to help requests
 	};
 
-	HelpTickets = { -- help tickets allow users to submit reports that get directly sent to the staff
+	HelpTickets = { -- help tickets allow users to submit reports that get directly sent to the staff, who can answer them on the panel (and on the web panel, if you use it)
 		Enabled = false; -- whether this feature is enabled or not
-		Cooldown = 5; -- cooldown (in seconds) between every help ticket submission
+		HandlerMinRank = 1; -- the minimum rank to see and answer help tickets (they need CanUsePanel and IsStaffRank too)
+		Cooldown = 60; -- cooldown (in seconds) between every help ticket submission || always at least 60: Roblox restricts games where players can send each other text more than once a minute outside of its chat
 		BackgroundImage = "rbxassetid://89822929422262"; -- the background image for the help ticket ui
 		BackgroundImageTransparency = 0.5; -- the background image transparency for the help ticket ui
 	};
+
+	PlayerNotes = { -- notes staff can write about players, on the panel's User Lookup page (and on the web panel, if you use it) || only staff can see them
+		Enabled = true; -- whether this feature is enabled or not
+		MinRank = 1; -- the minimum rank to see and write notes (they need CanUsePanel and IsStaffRank too)
+		DeleteRank = 2; -- the minimum rank to delete other people's notes || everyone can delete their own
+	};
 	
+};
+
+
+module.PresetReasons = { -- reasons staff can pick from a list instead of typing them, in the command forms of the panel (and on the web panel, if you use it) || what they picked can still be changed before they send it
+	Enabled = true; -- whether this feature is enabled or not
+	Reasons = {
+		--[[
+
+		{
+			Name = "Exploiting"; -- what staff pick it by
+			Reason = "Using exploits or cheats"; -- the reason that's filled in, which the player gets to see || optional: without it, it's the name
+			Duration = 30; -- how many days a ban with this reason lasts || optional: without it, the ban is permanent. It doesn't do anything for kicks and warnings
+			Commands = {"Ban","Kick"}; -- the commands it can be picked for: any command with a REASON (and DURATION) parameter, including your own || optional: without it, it's for Ban, Kick and Warn
+		};
+
+		]]
+
+		{Name = "Exploiting"; Reason = "Using exploits or cheats"; Duration = 30; Commands = {"Ban"}};
+		{Name = "Exploiting again"; Reason = "Using exploits or cheats again after a ban"; Commands = {"Ban"}};
+		{Name = "Bullying"; Reason = "Bullying or harassing other players"; Duration = 7};
+		{Name = "Inappropriate language"; Reason = "Inappropriate language"; Duration = 1};
+		{Name = "Spamming"; Reason = "Spamming"; Duration = 1};
+		{Name = "Scamming"; Reason = "Scamming other players"; Duration = 14};
+		{Name = "Abusing bugs"; Reason = "Abusing bugs instead of reporting them"; Duration = 3};
+		{Name = "Appeal accepted"; Reason = "Your appeal was accepted"; Commands = {"Unban"}};
+		{Name = "Banned by mistake"; Reason = "The ban was a mistake"; Commands = {"Unban"}};
+	};
 };
 
 
@@ -202,7 +236,7 @@ module.PanelSettings = {
 	
 	UpdateLog = { -- update log description area
 		Enabled = true; -- whether to show the update log inside of the admin panel
-		Text = "SRX Admin V3.4 🔥 | A second, much stricter anti-exploit you can turn on in the settings"; -- description for the update log - supports richtext
+		Text = "SRX Admin V3.5 🔥 | Answer help tickets, write notes about players, pick preset reasons and get alerts on Discord"; -- description for the update log - supports richtext
 	};
 	
 	CommandConsoleSettings = { -- settings for the built-in command console
@@ -244,7 +278,7 @@ module.WebSettings = { -- the SRX web panel: manage bans, infractions, ranks and
 	BaseUrl = "https://sr-studios.onrender.com"; -- where the web panel is hosted || the SR Studios website, or your own copy (e.g. "https://my-srx-panel.onrender.com")
 	DefaultTheme = "SRX THEME"; -- the ClientThemes entry the web panel uses for staff who haven't picked a theme in-game
 	SyncInfractions = true; -- send new and removed infractions to the web panel
-	ProcessWebActions = true; -- carry out the bans, unbans, kicks, warnings and announcements made on the web panel
+	ProcessWebActions = true; -- carry out the bans, unbans, kicks, warnings, announcements, ticket answers, notes and so on made on the web panel (and with the buttons of the Discord alerts)
 	EnableInStudio = false; -- whether Studio test servers connect too (they will process web actions like live servers do)
 	Logs = { -- what the web panel's Logs page gets from this experience (kept there for 30 days). Staff with web panel access see these, except System, which only the experience's owner sees
 		System = true; -- the admin system's info, warnings and errors, including script errors in SRX's scripts
@@ -384,6 +418,31 @@ module.WebhookProxies = { -- proxies for the webhooks
 }
 
 module.WebhookSettings = { -- settings for discord webhooks
+	["STAFF_ALERTS"] = { -- messages on Discord about what staff should look at right away, with buttons to look into it, kick or ban the player, or answer the ticket
+		-- There are two ways to get them. The buttons need the web panel (see WebSettings):
+		-- 1. Connect a Discord channel on the web panel (Settings > Discord alerts) and leave WebhookLink empty. The buttons then work right in Discord, for staff who linked their Discord and
+		--    Roblox accounts on the SR Studios website (https://sr-studios.onrender.com/account), with the same ranks as in-game
+		-- 2. Put a webhook link below. Discord doesn't allow working buttons there, so these alerts have links that open the web panel instead
+		Enabled = false; -- whether to send alerts or not
+		Security = true; -- when the anti-exploit catches someone or a player spams the admin system's remotes || at most once every 10 minutes for each player
+		HelpTickets = true; -- when a player sends a help ticket
+		HelpRequests = true; -- when a player asks for help while there are no staff in their server
+		EmbedColour = Color3.fromRGB(255,77,79);
+		WebhookLink = ""; -- webhook link || only used while no Discord channel is connected on the web panel
+		Mentionable_Ids = { --ids to mention when an alert is sent
+
+			Roles = {
+				-- discord role id's (as a string)
+				-- Ex: "123456789"
+			};
+
+			Users = {
+				-- discord user id's (as a string)
+				-- Ex: "987654321"
+			};
+
+		};
+	};
 	["COMMANDS"] = {
 		Enabled = false; -- whether to log commands or not
 		EmbedColour = Color3.fromRGB(255,255,255);
